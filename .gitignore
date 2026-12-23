@@ -1,0 +1,6 @@
+# made by the macro on your own PC. settings.ini can hold your Discord webhook link, so never upload it
+settings.ini
+runs/
+shots/
+video/
+rec-*/

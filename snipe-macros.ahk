@@ -1,0 +1,5206 @@
+﻿#Requires AutoHotkey v2.0
+#SingleInstance Force
+
+; ============================================================
+;  Snipe For Animals Macro
+;  Pick a macro in the menu, then:
+;  F7 = start / stop
+;  F8 = emergency stop, closes everything
+;  Macros only look and click while Roblox is the active window.
+; ============================================================
+
+; ---------- SETTINGS ----------
+ScanEvery  := 100      ; ms between looks at the screen
+AfterClick := 250      ; ms to wait after a click so the bubble can disappear
+ClickHold  := 40       ; ms the left button is held
+MaxMinutes := 0        ; stop by itself after this many minutes. 0 = never
+
+; Hunting
+WalkKey    := "s"      ; key that walks to the line from where you land after a catch
+WalkMax    := 45000    ; ms to walk before giving up
+AfterCatch := 1500     ; ms to wait at home before the next hunt
+MaxSweeps  := 25       ; give up after this many scans without a good animal
+SweepWidth := 560      ; how far left and right to look, in pixels
+SweepStep  := 70       ; pixels between looks
+SweepRows  := [60, 150] ; how far down to look, in pixels
+SettleTime := 60       ; ms to wait after moving the scope
+AimBelow   := 60       ; pixels below the label to aim at
+PlaceId    := "134649509355224"    ; Snipe for Animals, to join it again
+RejoinWait := [5, 15, 30, 60, 120, 300, 600, 600, 900, 900]    ; seconds to wait before each try to join again
+AwayTime   := 20000    ; ms without your mouse and keyboard before it brings Roblox back by itself
+SellAlong  := 0.448    ; the sell box is this far past the end of the line, as part of its length
+SellAside  := 0.217    ; and this far to your side of it
+KnobLow    := 840      ; top of the red zoom knob when zoomed out, in a 1369 high window
+KnobHigh   := 429      ; and at max range
+
+RecordEvery := 500     ; ms between pictures while recording a hunt
+RecordRange := 5000    ; ms between pictures while recording the shooting range
+RecordKeep  := 700     ; pictures to keep per run, the oldest go first (about 340 MB)
+RecordRuns  := 3       ; recorded runs to keep, older ones are deleted
+
+; Places it must never click, as fractions of the window: left, top, right, bottom
+NoClickZones := [
+    [0.88, 0.00, 1.00, 0.16],   ; Lucky Snipe (Robux)
+    [0.88, 0.43, 1.00, 0.58],   ; Xmas Pass and pets
+    [0.87, 0.79, 1.00, 1.00],   ; x2 Range (Robux)
+    [0.00, 0.32, 0.06, 0.60],   ; Deal, Shop, Index
+    [0.40, 0.85, 0.60, 1.00]    ; Leave
+]
+; ------------------------------
+
+Roblox := "ahk_exe RobloxPlayerBeta.exe"
+
+; Use real pixels, also when the monitors have different scaling
+DllCall("SetThreadDpiAwarenessContext", "ptr", -3, "ptr")
+SendMode "Event"
+DllCall("winmm\timeBeginPeriod", "uint", 1)    ; makes short waits really short
+
+state := "idle"        ; idle or running
+clicks := 0
+startedAt := 0
+recDir := ""           ; folder of the run being recorded
+recFiles := []         ; pictures in it, oldest first
+recAt := 0
+recCount := 0
+logLines := []         ; what the overlay shows: time, text, extra
+logGui := 0
+logText := 0
+logSpot := ""
+espGui := 0            ; the see-through window that Advanced mode draws on
+espSpot := ""
+espList := Map()       ; what it draws, by kind
+nowSees := ""          ; which screen the macro thinks it is on
+phase := ""            ; what the hunt is doing now
+lastShot := 0          ; the last picture the hunt looked at
+runId := 0
+hookQueue := []        ; lines waiting to be sent to Discord
+hookRequest := 0       ; the message on its way now
+hookSentAt := 0, hookCount := 0, hookNext := 0, hookFails := 0, hookDead := false, hookTest := false
+hunts := 0
+sinceEquip := 0        ; shots since the best animals were last equipped
+equipFails := 0
+sinceSell := 0         ; shots since the backpack was last sold
+sellFails := 0
+indexZone := 0         ; Index hunt: the zone it is filling now
+zoneFloor := 0         ; the hue of the floor in the zone it is hunting in, 0 = not known
+indexNeed := []        ; the animals still missing in it
+indexCheck := true     ; look in the index before the next shot
+indexDone := Map()     ; finished zones whose reward was looked at in this run
+indexShots := 0        ; shots since it last looked in the index
+rangeNow := 0          ; your range as last read in the scope, 0 = not read
+shotColors := 0        ; colors and rarity of the animal that was just shot
+caught := ""           ; name of the animal that was just caught
+needReset := false     ; reset the character before the next walk, as it got stuck
+huntWin := 0           ; the Roblox window being used
+standAway := [0, -1]    ; which way on the screen leads away from the sell stand
+pxPerCount := 0        ; measured in the scope on the first hunt
+viewX := 0
+viewY := 0
+walkSide := ""         ; key that leads sideways to the line from your plot, learned on the way
+seen := []             ; animals found in the current scan
+; From most common to rarest
+RankNames := ["Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", "Secret", "Ancient", "Divine", "Ethereal", "Cosmic", "Eternal", "Ascended", "Infinite"]
+KnownWidths := Map(3, 75, 5, 171, 6, 111)    ; more are learned while hunting
+SettingsFile := A_ScriptDir "\settings.ini"
+Zones := []            ; every zone: name, range needed, best rarity
+Animals := []          ; every animal: name, zone number, rarity, income, colors
+RealLooks := Map()     ; animals whose colors come from the game itself and not from a picture
+LoadAnimals(A_ScriptDir "\animals.txt")
+LoadAnimals(A_ScriptDir "\learned.txt")    ; real colors of animals you caught, added by itself
+zone := 0              ; the deepest zone you can reach, read from your range in the scope
+
+; ---------- MENU ----------
+AppName := "Snipe For Animals Macro"
+IconFile := A_ScriptDir "\icon.ico"
+try TraySetIcon IconFile
+A_IconTip := AppName
+
+; side = left bar, card = boxes, field = buttons and inputs
+Themes := Map(
+    "Dark",     { bg: 0x17181C, side: 0x101114, card: 0x212329, line: 0x343741, field: 0x2D3039, text: 0xF2F3F5, dim: 0x9BA0AB, accent: 0xE5383B, dark: true },
+    "Light",    { bg: 0xEEF0F3, side: 0xFFFFFF, card: 0xFFFFFF, line: 0xD5D9E0, field: 0xEBEDF1, text: 0x1B1D22, dim: 0x5F6672, accent: 0xD62F32, dark: false })
+ThemeNames := ["Dark", "Light"]
+themeName := IniRead(SettingsFile, "Menu", "Theme", "Dark")
+if !Themes.Has(themeName)
+    themeName := "Dark"
+skin := Themes[themeName]
+; the fade of the cards in the game's index, from top to bottom. Secret is the gray of its letters, as its card is nearly black
+RankColors := [[0x9FB2D3, 0x546185], [0x47E557, 0x19882D], [0x23A7EC, 0x2961E0], [0xA63EEB, 0x6418CD], [0xFAC11D, 0xDA6609], [0xEB352D, 0xAB2E2B], [0x9494A8, 0x5C5C6E],
+    [0xD7AE73, 0x815630], [0xEFB6DB, 0xDE54A6], [0xDBCCED, 0x946ACD], [0x7D6EE5, 0x3A2C85], [0xBBE6E9, 0x54A4C2], [0xE4D6BF, 0x9669D3], [0xF5D45F, 0x6E4E0C]]
+
+MenuW := 780, MenuH := 476
+page := "macro"
+hovered := 0
+parts := []            ; everything drawn in the menu
+
+ui := Gui("+AlwaysOnTop -MaximizeBox", AppName)
+ui.MarginX := 0, ui.MarginY := 0
+ui.SetFont("s10", "Segoe UI")
+
+; --- left bar
+navMacro := MenuPart("nav", "all", 14, 158, 162, 38, "Macro", { under: "side", click: (*) => ShowPage("macro") })
+navSettings := MenuPart("nav", "all", 14, 200, 162, 38, "Settings", { under: "side", click: (*) => ShowPage("settings") })
+startBtn := MenuPart("button", "all", 14, 334, 162, 46, "Start (F7)", { under: "side", main: true, click: (*) => StartMacro() })
+stopBtn := MenuPart("button", "all", 14, 388, 162, 40, "Stop (F7)", { under: "side", click: (*) => StopAll() })
+stopBtn.Enabled := false
+status := MenuPart("text", "all", 220, 396, 530, 56, "Ready", { size: 13 })
+
+; --- macro page
+pickHunt := MenuPart("mode", "macro", 206, 16, 180, 64, "Hunt animals", { under: "bg", note: "Shoots the rarest", click: (*) => PickMacro(pickHunt) })
+pickIndex := MenuPart("mode", "macro", 395, 16, 180, 64, "Index hunt", { under: "bg", note: "Fills your index", click: (*) => PickMacro(pickIndex) })
+pickRange := MenuPart("mode", "macro", 584, 16, 180, 64, "Shooting range", { under: "bg", note: "Clicks the purple x2", click: (*) => PickMacro(pickRange) })
+pickHunt.Value := 1
+allBtn := MenuPart("button", "rarity", 622, 100, 60, 28, "All", { size: 12, click: (*) => SetAllRanks(1) })
+noneBtn := MenuPart("button", "rarity", 690, 100, 60, 28, "None", { size: 12, click: (*) => SetAllRanks(0) })
+rankBoxes := []
+for rank, name in RankNames {
+    box := MenuPart("check", "rarity", 218 + Mod(rank - 1, 5) * 108, 138 + (rank - 1) // 5 * 42, 102, 34, name, { color: RankColors[rank], size: 13, click: Flip })
+    box.Value := IniRead(SettingsFile, "Rarities", name, 1)
+    rankBoxes.Push(box)
+}
+sightNames := ["Anything ticked"]
+for rank, name in RankNames
+    if rank > 1
+        sightNames.Push(name (rank < RankNames.Length ? " or better" : ""))
+sightNames.Push("Nothing, scan them all")
+sightNames.Push("The best 2 in my zone")
+sightList := MenuPart("list", "rarity", 218, 322, 196, 36, "", { names: sightNames, click: (*) => PickSight() })
+; saved under a new name since there are 14 rarities. With 12 the last two choices were 13 and 14
+sight := IniRead(SettingsFile, "Hunt", "ShootAt", "")
+if !IsInteger(sight) {
+    sight := Integer(IniRead(SettingsFile, "Hunt", "ShootNow", 14))
+    if sight > 12
+        sight += 2
+}
+sightList.Value := Max(1, Min(sightNames.Length, Integer(sight)))    ; the last one follows your zone
+equipBox := MenuPart("check", "hunt", 446, 290, 142, 26, "Equip best every", { plain: true, click: Flip })
+equipBox.Value := IniRead(SettingsFile, "Equip", "On", 1)
+equipLess := MenuPart("button", "hunt", 446, 322, 28, 36, "-", { size: 17, click: (*) => StepCount(equipEdit, -1) })
+equipMore := MenuPart("button", "hunt", 522, 322, 28, 36, "+", { size: 17, click: (*) => StepCount(equipEdit, 1) })
+equipEdit := ui.AddEdit("x480 y331 w36 h20 Center Number Limit3 -E0x200", Max(1, Min(999, Integer(IniRead(SettingsFile, "Equip", "Every", 10)))))
+equipEdit.OnEvent("Change", (*) => SaveChoices())
+; selling cannot be undone, so it is off until you tick it
+sellBox := MenuPart("check", "hunt", 616, 290, 142, 26, "Sell all every", { plain: true, click: Flip })
+sellBox.Value := IniRead(SettingsFile, "Sell", "On", 0)
+sellLess := MenuPart("button", "hunt", 616, 322, 28, 36, "-", { size: 17, click: (*) => StepCount(sellEdit, -1) })
+sellMore := MenuPart("button", "hunt", 692, 322, 28, 36, "+", { size: 17, click: (*) => StepCount(sellEdit, 1) })
+sellEdit := ui.AddEdit("x650 y331 w36 h20 Center Number Limit3 -E0x200", Max(1, Min(999, Integer(IniRead(SettingsFile, "Sell", "Every", 10)))))
+sellEdit.OnEvent("Change", (*) => SaveChoices())
+indexInfo := MenuPart("text", "index", 220, 316, 196, 52, "Press Start to read it", { size: 13 })
+
+; --- settings page
+themeBtns := []
+for i, name in ThemeNames
+    themeBtns.Push(MenuPart("theme", "settings", 410 + (i - 1) * 174, 20, 166, 36, name, { click: PickTheme }))
+recoverBox := MenuPart("switch", "settings", 220, 71, 530, 42, "Reconnect on disconnect", { note: "Rejoins, and starts over when stuck. Only works for Hunt animals and Index hunt", click: Flip })
+recoverBox.Value := IniRead(SettingsFile, "Hunt", "KeepGoing", 1)
+logBox := MenuPart("switch", "settings", 220, 113, 530, 42, "Show the log on Roblox", { note: "A gray box in the bottom right corner, only while a macro is running", click: (part, *) => (Flip(part), PlaceLog()) })
+logBox.Value := IniRead(SettingsFile, "Log", "Show", 1)
+recBox := MenuPart("switch", "settings", 220, 155, 530, 42, "Record while it runs", { note: "Saves pictures of the last " RecordRuns " runs, to find out what went wrong", click: Flip })
+recBox.Value := IniRead(SettingsFile, "Record", "Video", 0)
+advBox := MenuPart("switch", "settings", 220, 197, 530, 42, "Advanced mode", { note: "Draws boxes on Roblox around what the macro sees, aims at and clicks", click: Flip })
+advBox.Value := IniRead(SettingsFile, "Advanced", "On", 0)
+hookBox := MenuPart("switch", "settings", 220, 252, 530, 48, "Send the log to Discord", { note: "Posts the same lines in your channel through a webhook", click: ToggleHook })
+hookBox.Value := IniRead(SettingsFile, "Discord", "On", 0)
+hookEdit := ui.AddEdit("x232 y313 w376 h20 Password -E0x200", IniRead(SettingsFile, "Discord", "Webhook", ""))
+SendMessage 0x1501, 1, StrPtr("Paste the webhook link here"), hookEdit    ; gray hint in the empty box
+hookEdit.OnEvent("Change", (*) => HookChanged())
+hookBtn := MenuPart("button", "settings", 632, 304, 118, 36, "Send a test", { size: 12, click: (*) => TestHook() })
+hookInfo := MenuPart("text", "settings", 220, 344, 530, 22, "", { size: 12, dim: true })
+
+; the boxes and headings behind everything. Made last and put at the very back
+backdrop := ui.AddPicture("x0 y0 w" MenuW " h" MenuH " 0xE 0x4000000")
+DllCall("SetWindowPos", "ptr", backdrop.Hwnd, "ptr", 1, "int", 0, "int", 0, "int", 0, "int", 0, "uint", 0x13)
+
+OnMessage 0x200, MenuHover
+OnMessage 0x20, MenuCursor
+ui.OnEvent("Close", (*) => ExitApp())
+OnExit (*) => ReleaseKeys()
+UseTheme(themeName)
+HookChanged(false)
+ui.Show("w" MenuW " h" MenuH)
+SetTimer PlaceLog, 300
+SetTimer DrawEsp, 60
+SetTimer DiscordTick, 500
+
+#HotIf state != "idle" or WinActive(Roblox)
+F7:: (state = "idle") ? StartMacro() : StopAll()
+#HotIf
+F8:: ExitApp
+
+; The number typed in the menu, at least 1
+ShotCount(edit) => IsInteger(edit.Value) ? Max(1, Integer(edit.Value)) : 10
+
+SetAllRanks(value) {
+    for box in rankBoxes
+        box.Value := value
+    SaveChoices()
+}
+
+SaveChoices() {
+    for rank, box in rankBoxes
+        IniWrite box.Value, SettingsFile, "Rarities", RankNames[rank]
+    IniWrite sightList.Value, SettingsFile, "Hunt", "ShootAt"
+    IniWrite recoverBox.Value, SettingsFile, "Hunt", "KeepGoing"
+    IniWrite recBox.Value, SettingsFile, "Record", "Video"
+    IniWrite logBox.Value, SettingsFile, "Log", "Show"
+    IniWrite advBox.Value, SettingsFile, "Advanced", "On"
+    IniWrite equipBox.Value, SettingsFile, "Equip", "On"
+    IniWrite ShotCount(equipEdit), SettingsFile, "Equip", "Every"
+    IniWrite sellBox.Value, SettingsFile, "Sell", "On"
+    IniWrite ShotCount(sellEdit), SettingsFile, "Sell", "Every"
+    IniWrite themeName, SettingsFile, "Menu", "Theme"
+    IniWrite hookBox.Value, SettingsFile, "Discord", "On"
+    IniWrite Trim(hookEdit.Value), SettingsFile, "Discord", "Webhook"
+}
+
+AnyAllowed() {
+    for box in rankBoxes
+        if box.Value
+            return true
+    return false
+}
+
+SetState(newState, message) {
+    global state := newState
+    idle := newState = "idle"
+    startBtn.Enabled := idle
+    pickRange.Enabled := idle
+    pickHunt.Enabled := idle
+    pickIndex.Enabled := idle
+    for box in rankBoxes
+        box.Enabled := idle
+    for item in [allBtn, noneBtn, sightList, equipBox, equipLess, equipEdit, equipMore, sellBox, sellLess, sellEdit, sellMore]
+        item.Enabled := idle
+    stopBtn.Enabled := !idle
+    status.Text := message
+    AddLog(message)
+}
+
+FocusRoblox() {
+    if !WinExist(Roblox) {
+        status.Text := "Open Roblox first"
+        return false
+    }
+    WinActivate Roblox
+    return true
+}
+
+StartMacro() {
+    global clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots
+    if state != "idle"
+        return
+    if pickHunt.Value and !AnyAllowed() {
+        status.Text := "Tick at least one rarity first"
+        return
+    }
+    if !FocusRoblox()
+        return
+    clicks := 0
+    hunts := 0, sinceEquip := 0, equipFails := 0, sinceSell := 0, sellFails := 0
+    runId += 1
+    startedAt := A_TickCount
+    recDir := "", recFiles := [], recCount := 0, recAt := 0, lastShot := 0, walkSide := ""
+    huntWin := WinExist(Roblox)
+    indexZone := 0, indexNeed := [], indexCheck := true, indexDone := Map(), indexShots := 0
+    if !pickRange.Value {
+        WatchLog(true)
+        StayAwake(true)
+        SetState("running", pickIndex.Value ? "Starting the index hunt..." : "Starting the hunt...")
+        SetTimer Hunt, -400
+        return
+    }
+    SetState("running", "Watching for x2...")
+    SetTimer Scan, ScanEvery
+}
+
+StopAll(message := "") {
+    was := state
+    SetTimer Scan, 0
+    if was = "running" {
+        ReleaseKeys()
+        StayAwake(false)
+        if message = ""
+            message := !pickRange.Value ? "Stopped. Shots: " hunts : "Stopped. x2 clicked: " clicks
+        LogRun(message)
+        if recDir != ""
+            message .= "`nRecorded in " recDir
+        SetState("idle", message)
+    }
+}
+
+; ---------- HOW THE MENU IS DRAWN ----------
+; One button, tick box, switch and so on. Works like a normal control: Value, Text,
+; Enabled and Visible can be read and changed, and it redraws itself.
+class MenuPart {
+    __New(kind, page, x, y, w, h, text, more := {}) {
+        this.kind := kind, this.page := page, this.w := w, this.h := h, this.label := text, this.more := more
+        this.val := 0, this.on := true, this.shown := true, this.hover := false
+        this.ctrl := ui.AddPicture("x" x " y" y " w" w " h" h " 0xE")
+        if more.HasOwnProp("click") {
+            run := (*) => this.on ? (more.click)(this) : 0
+            this.ctrl.OnEvent("Click", run), this.ctrl.OnEvent("DoubleClick", run)
+        }
+        parts.Push(this)
+    }
+    Value {
+        get => this.val
+        set {
+            value := Integer(value)
+            if value != this.val
+                this.val := value, this.Draw()
+        }
+    }
+    Text {
+        get => this.kind = "list" ? this.more.names[this.val] : this.label
+        set {
+            if value != this.label
+                this.label := value, this.Draw()
+        }
+    }
+    Enabled {
+        get => this.on
+        set {
+            if value != this.on
+                this.on := value, this.Draw()
+        }
+    }
+    Visible {
+        get => this.shown
+        set {
+            if value = this.shown
+                return
+            this.shown := value, this.ctrl.Visible := value
+            this.Draw()
+        }
+    }
+    Has(name) => this.more.HasOwnProp(name)
+
+    Draw() {
+        if !this.shown or !IsSet(backdrop)
+            return
+        w := this.w, h := this.h, c := skin
+        under := this.Has("under") ? c.%this.more.under% : c.card
+        ; faded when it cannot be used now
+        fade(color) => this.on ? color : MixColor(color, under, 0.6)
+        fades(color) => IsObject(color) ? [fade(color[1]), fade(color[2])] : fade(color)
+        field := this.hover and this.on ? MixColor(c.field, c.text, 0.1) : c.field
+        size := this.Has("size") ? this.more.size : 14
+        art := Canvas(this.ctrl, w, h, under)
+        switch this.kind {
+            case "button":
+                main := this.Has("main")
+                fill := main ? (this.hover and this.on ? MixColor(c.accent, 0xFFFFFF, 0.14) : c.accent) : field
+                art.Box(0, 0, w, h, 8, fade(fill))
+                art.Write(this.label, 0, 0, w, h, main ? 16 : size, fade(main ? 0xFFFFFF : c.text), true, 1)
+            case "nav":
+                if this.val or this.hover
+                    art.Box(0, 0, w, h, 8, this.val ? c.field : MixColor(c.side, c.text, 0.06))
+                if this.val
+                    art.Box(0, 9, 4, h - 18, 2, c.accent)
+                art.Write(this.label, 16, 0, w - 20, h, 14, this.val ? c.text : c.dim, this.val)
+            case "mode":
+                art.Box(0, 0, w, h, 10, fade(this.hover and this.on ? MixColor(c.card, c.text, 0.06) : c.card), fade(this.val ? c.accent : c.line), this.val ? 2 : 1)
+                art.Dot(24, h / 2, 9, fade(this.val ? c.accent : c.dim))
+                art.Dot(24, h / 2, this.val ? 4 : 7.5, fade(this.val ? 0xFFFFFF : c.card))
+                art.Write(this.label, 44, 11, w - 50, 22, 15, fade(c.text), true)
+                art.Write(this.more.note, 44, 33, w - 50, 20, 12, fade(c.dim))
+            case "check":
+                color := this.Has("color") ? this.more.color : c.accent, x := 0
+                if !this.Has("plain") {
+                    art.Box(0, 0, w, h, 8, fade(field), this.val ? fades(color) : "", 1.3)
+                    x := 9
+                }
+                art.Tick(x, h / 2 - 8, 16, this.val, fades(color), fade(c.dim), fade(this.Has("plain") ? c.card : field))
+                art.Write(this.label, x + 22, 0, w - x - 22, h, size - 1, fade(this.val ? c.text : c.dim))
+            case "list":
+                art.Box(0, 0, w, h, 8, fade(field))
+                art.Write(this.Text, 12, 0, w - 40, h, 13, fade(c.text))
+                art.Arrow(w - 20, h / 2, fade(c.dim))
+            case "switch":
+                art.Write(this.label, 0, h / 2 - 20, w - 60, 21, 14, fade(c.text), true)
+                art.Write(this.more.note, 0, h / 2 + 1, w - 60, 19, 12, fade(c.dim))
+                art.Box(w - 44, h / 2 - 12, 44, 24, 12, this.val ? c.accent : MixColor(c.field, c.dim, this.hover ? 0.55 : 0.4))
+                art.Dot(this.val ? w - 12 : w - 32, h / 2, 9, 0xFFFFFF)
+            case "theme":
+                art.Box(0, 0, w, h, 8, field, this.val ? c.accent : "", 2)
+                art.Write(this.label, 0, 0, w, h, 13, c.text, this.val, 1)
+            case "text":
+                art.Write(this.label, 0, 0, w, h, size, this.Has("dim") ? c.dim : c.text, false, 0, true)
+        }
+        art.Finish()
+    }
+}
+
+; A picture being drawn with GDI+. Sizes are in menu units, so it is sharp at any Windows zoom
+class Canvas {
+    static fonts := Map()
+    __New(ctrl, w, h, color) {
+        static started := StartDrawing()
+        this.ctrl := ctrl, this.k := k := A_ScreenDPI / 96
+        DllCall("gdiplus\GdipCreateBitmapFromScan0", "int", Round(w * k), "int", Round(h * k), "int", 0, "int", 0x26200A, "ptr", 0, "ptr*", &bmp := 0)
+        DllCall("gdiplus\GdipGetImageGraphicsContext", "ptr", bmp, "ptr*", &g := 0)
+        this.bmp := bmp, this.g := g
+        DllCall("gdiplus\GdipSetSmoothingMode", "ptr", g, "int", 4)
+        DllCall("gdiplus\GdipSetPixelOffsetMode", "ptr", g, "int", 4)
+        DllCall("gdiplus\GdipSetInterpolationMode", "ptr", g, "int", 7)
+        DllCall("gdiplus\GdipSetTextRenderingHint", "ptr", g, "int", 5)
+        DllCall("gdiplus\GdipGraphicsClear", "ptr", g, "uint", 0xFF000000 | color)
+    }
+    Box(x, y, w, h, r, fill, line := "", thick := 1) {
+        k := this.k, edge := line = "" ? 0 : thick / 2
+        x := (x + edge) * k, y := (y + edge) * k, w := (w - edge * 2) * k, h := (h - edge * 2) * k, d := Min(r * 2 * k, w, h)
+        DllCall("gdiplus\GdipCreatePath", "int", 0, "ptr*", &path := 0)
+        for a in [[x, y, 180], [x + w - d, y, 270], [x + w - d, y + h - d, 0], [x, y + h - d, 90]]
+            DllCall("gdiplus\GdipAddPathArc", "ptr", path, "float", a[1], "float", a[2], "float", d, "float", d, "float", a[3], "float", 90)
+        DllCall("gdiplus\GdipClosePathFigure", "ptr", path)
+        area := [x, y, w, h]
+        this.Fill(path, fill, area)
+        if line != "" {
+            brush := this.Brush(line, area)
+            DllCall("gdiplus\GdipCreatePen2", "ptr", brush, "float", thick * k, "int", 2, "ptr*", &pen := 0)
+            DllCall("gdiplus\GdipDrawPath", "ptr", this.g, "ptr", pen, "ptr", path), DllCall("gdiplus\GdipDeletePen", "ptr", pen)
+            DllCall("gdiplus\GdipDeleteBrush", "ptr", brush)
+        }
+        DllCall("gdiplus\GdipDeletePath", "ptr", path)
+    }
+    ; One color, or two for a fade from the left top to the right bottom
+    Brush(color, area) {
+        made := 0
+        if IsObject(color) {
+            rect := Buffer(16)
+            NumPut("float", area[1] - 1, "float", area[2] - 1, "float", area[3] + 2, "float", area[4] + 2, rect)
+            DllCall("gdiplus\GdipCreateLineBrushFromRect", "ptr", rect, "uint", 0xFF000000 | color[1], "uint", 0xFF000000 | color[2], "int", 2, "int", 3, "ptr*", &made)
+        } else
+            DllCall("gdiplus\GdipCreateSolidFill", "uint", 0xFF000000 | color, "ptr*", &made)
+        return made
+    }
+    Fill(path, color, area) {
+        brush := this.Brush(color, area)
+        DllCall("gdiplus\GdipFillPath", "ptr", this.g, "ptr", brush, "ptr", path), DllCall("gdiplus\GdipDeleteBrush", "ptr", brush)
+    }
+    Dot(x, y, r, color) => this.Box(x - r, y - r, r * 2, r * 2, r, color)
+    Lines(color, thick, spots*) {
+        k := this.k, list := Buffer(spots.Length * 8)
+        for p in spots
+            NumPut("float", p[1] * k, "float", p[2] * k, list, (A_Index - 1) * 8)
+        DllCall("gdiplus\GdipCreatePen1", "uint", 0xFF000000 | color, "float", thick * k, "int", 2, "ptr*", &pen := 0)
+        DllCall("gdiplus\GdipSetPenLineCap197819", "ptr", pen, "int", 2, "int", 2, "int", 0)
+        DllCall("gdiplus\GdipDrawLines", "ptr", this.g, "ptr", pen, "ptr", list, "int", spots.Length), DllCall("gdiplus\GdipDeletePen", "ptr", pen)
+    }
+    Tick(x, y, w, ticked, color, empty, under) {
+        if !ticked
+            return this.Box(x, y, w, w, 4, under, empty, 1.5)
+        this.Box(x, y, w, w, 4, color)
+        ; black or white, whichever is easier to see on this color
+        if IsObject(color)
+            color := MixColor(color[1], color[2], 0.5)
+        bright := ((color >> 16) & 255) * 0.3 + ((color >> 8) & 255) * 0.59 + (color & 255) * 0.11
+        this.Lines(bright > 150 ? 0x15161A : 0xFFFFFF, 2, [x + 4, y + 8.3], [x + 7, y + 11.3], [x + 12, y + 5])
+    }
+    Arrow(x, y, color) => this.Lines(color, 1.8, [x - 5, y - 2.5], [x, y + 2.5], [x + 5, y - 2.5])
+    Write(text, x, y, w, h, size, color, bold := false, align := 0, wrap := false) {
+        k := this.k, key := size (bold ? "b" : "")
+        if !Canvas.fonts.Has(key) {
+            if DllCall("gdiplus\GdipCreateFontFamilyFromName", "wstr", bold ? "Segoe UI Semibold" : "Segoe UI", "ptr", 0, "ptr*", &family := 0)
+                DllCall("gdiplus\GdipCreateFontFamilyFromName", "wstr", "Segoe UI", "ptr", 0, "ptr*", &family := 0)
+            DllCall("gdiplus\GdipCreateFont", "ptr", family, "float", size * k, "int", 0, "int", 2, "ptr*", &font := 0)
+            Canvas.fonts[key] := font
+        }
+        DllCall("gdiplus\GdipCreateStringFormat", "int", wrap ? 0 : 0x1000, "int", 0, "ptr*", &form := 0)
+        DllCall("gdiplus\GdipSetStringFormatAlign", "ptr", form, "int", align)
+        DllCall("gdiplus\GdipSetStringFormatLineAlign", "ptr", form, "int", wrap ? 0 : 1)
+        DllCall("gdiplus\GdipSetStringFormatTrimming", "ptr", form, "int", 3)
+        DllCall("gdiplus\GdipCreateSolidFill", "uint", 0xFF000000 | color, "ptr*", &brush := 0)
+        area := Buffer(16), NumPut("float", x * k, "float", y * k, "float", w * k, "float", h * k, area)
+        DllCall("gdiplus\GdipDrawString", "ptr", this.g, "wstr", text, "int", -1, "ptr", Canvas.fonts[key], "ptr", area, "ptr", form, "ptr", brush)
+        DllCall("gdiplus\GdipDeleteBrush", "ptr", brush), DllCall("gdiplus\GdipDeleteStringFormat", "ptr", form)
+    }
+    Image(file, x, y, size) {
+        k := this.k
+        if DllCall("gdiplus\GdipCreateBitmapFromFile", "wstr", file, "ptr*", &pic := 0)
+            return
+        DllCall("gdiplus\GdipDrawImageRect", "ptr", this.g, "ptr", pic, "float", x * k, "float", y * k, "float", size * k, "float", size * k)
+        DllCall("gdiplus\GdipDisposeImage", "ptr", pic)
+    }
+    ; Puts the picture in the menu and cleans up the one before it
+    Finish() {
+        DllCall("gdiplus\GdipCreateHBITMAPFromBitmap", "ptr", this.bmp, "ptr*", &pic := 0, "uint", 0xFF000000)
+        DllCall("gdiplus\GdipDeleteGraphics", "ptr", this.g), DllCall("gdiplus\GdipDisposeImage", "ptr", this.bmp)
+        if old := SendMessage(0x172, 0, pic, this.ctrl)
+            DllCall("DeleteObject", "ptr", old)
+        ; Windows may keep its own copy. Then this one is not needed any more
+        if SendMessage(0x173, 0, 0, this.ctrl) != pic
+            DllCall("DeleteObject", "ptr", pic)
+    }
+}
+
+StartDrawing() {
+    DllCall("LoadLibrary", "str", "gdiplus")
+    input := Buffer(24, 0), NumPut("uint", 1, input)
+    DllCall("gdiplus\GdiplusStartup", "uptr*", &token := 0, "ptr", input, "ptr", 0)
+    return token
+}
+
+; share = 0 gives a, share = 1 gives b
+MixColor(a, b, share) {
+    mixed := 0
+    for shift in [16, 8, 0]
+        mixed |= Round(((a >> shift) & 255) * (1 - share) + ((b >> shift) & 255) * share) << shift
+    return mixed
+}
+
+; The boxes, headings and the left bar
+DrawBackdrop() {
+    c := skin, art := Canvas(backdrop, MenuW, MenuH, c.bg)
+    art.Box(-20, -20, 210, MenuH + 40, 0.1, c.side)
+    art.Image(A_ScriptDir "\icon.png", 57, 20, 76)
+    art.Write("Snipe For Animals", 0, 102, 190, 24, 16, c.text, true, 1)
+    art.Write("Macro", 0, 123, 190, 20, 13, c.dim, false, 1)
+    art.Write("F8 closes everything", 0, 438, 190, 20, 12, c.dim, false, 1)
+    if page = "settings" {
+        art.Box(206, 16, 558, 44, 10, c.card), art.Write("Theme", 220, 26, 150, 24, 14, c.text, true)
+        art.Box(206, 68, 558, 174, 10, c.card)
+        art.Box(206, 250, 558, 124, 10, c.card), art.Box(220, 304, 400, 36, 8, c.field)
+    } else if !pickRange.Value {
+        art.Box(206, 92, 558, 178, 10, c.card), art.Box(206, 282, 220, 92, 10, c.card)
+        if pickHunt.Value {
+            art.Write("Rarities it may shoot", 220, 102, 300, 24, 14, c.text, true)
+            art.Write("Shoot right away if it is", 220, 291, 200, 24, 14, c.text, true)
+        } else {
+            art.Write("What it does", 220, 102, 300, 24, 14, c.text, true), art.Write("Your index", 220, 291, 200, 24, 14, c.text, true)
+            for i, line in ["Finds the first zone in your index that is not finished.", "Zooms to that zone and only shoots what you still miss.", "Claims the reward, then goes on with the next zone."] {
+                art.Dot(232, 150 + (i - 1) * 38, 12, c.field), art.Write(i, 220, 138 + (i - 1) * 38, 24, 24, 12, c.text, true, 1)
+                art.Write(line, 256, 138 + (i - 1) * 38, 490, 24, 14, c.text)
+            }
+        }
+        for x in [436, 606] {
+            art.Box(x, 282, 158, 92, 10, c.card), art.Box(x + 42, 322, 40, 36, 8, c.field)
+            art.Write("shots", x + 120, 322, 36, 36, 12, c.text)
+        }
+    } else {
+        art.Box(206, 92, 558, 282, 10, c.card), art.Write("How to use it", 220, 104, 300, 24, 14, c.text, true)
+        for i, line in ["Open the shooting range in the game.", "Press Start or F7.", "It clicks every purple x2 bubble. The game shoots for you."] {
+            art.Dot(232, 154 + (i - 1) * 40, 12, c.field), art.Write(i, 220, 142 + (i - 1) * 40, 24, 24, 12, c.text, true, 1)
+            art.Write(line, 256, 142 + (i - 1) * 40, 480, 24, 14, c.text)
+        }
+    }
+    art.Box(206, 386, 558, 74, 10, c.card)
+    art.Finish()
+}
+
+UseTheme(name) {
+    global skin, themeName
+    themeName := name, skin := Themes[name]
+    ui.BackColor := Format("{:06X}", skin.bg)
+    ; title bar: dark or light, in the color of the left bar
+    DllCall("dwmapi\DwmSetWindowAttribute", "ptr", ui.Hwnd, "uint", 20, "int*", skin.dark, "uint", 4)
+    DllCall("dwmapi\DwmSetWindowAttribute", "ptr", ui.Hwnd, "uint", 35, "uint*", (skin.side & 255) << 16 | skin.side & 0xFF00 | skin.side >> 16, "uint", 4)
+    ; dark or light pop-up lists
+    try {
+        ux := DllCall("GetModuleHandle", "str", "uxtheme", "ptr")
+        DllCall(DllCall("GetProcAddress", "ptr", ux, "ptr", 135, "ptr"), "int", skin.dark ? 2 : 3)
+        DllCall(DllCall("GetProcAddress", "ptr", ux, "ptr", 136, "ptr"))
+    }
+    for edit in [equipEdit, sellEdit, hookEdit]
+        edit.Opt("Background" Format("{:06X}", skin.field)), edit.SetFont("c" Format("{:06X}", skin.text))
+    for btn in themeBtns
+        btn.val := btn.label = name
+    ShowPage(page)
+}
+
+ShowPage(name) {
+    global page := name
+    navMacro.val := name = "macro", navSettings.val := name = "settings"
+    ShowHuntParts()
+}
+
+; Shows what belongs to this page. The hunting settings are only there when hunting is picked
+ShowHuntParts() {
+    hunting := page = "macro" and !pickRange.Value
+    shows(part) => part.page = "all" or part.page = page or (hunting and (part.page = "hunt" or part.page = (pickIndex.Value ? "index" : "rarity")))
+    DrawBackdrop()
+    for part in parts
+        if !shows(part)
+            part.Visible := false
+    equipEdit.Visible := sellEdit.Visible := hunting ? true : false
+    hookEdit.Visible := page = "settings"
+    for part in parts
+        if shows(part) {
+            if part.shown
+                part.Draw()
+            else
+                part.Visible := true
+        }
+    for edit in [equipEdit, sellEdit, hookEdit]
+        DllCall("InvalidateRect", "ptr", edit.Hwnd, "ptr", 0, "int", 1)
+}
+
+PickMacro(choice) {
+    pickRange.Value := choice = pickRange, pickHunt.Value := choice = pickHunt, pickIndex.Value := choice = pickIndex
+    ShowHuntParts()
+}
+
+PickTheme(part) {
+    UseTheme(part.label)
+    SaveChoices()
+}
+
+Flip(part) {
+    part.Value := !part.Value
+    SaveChoices()
+}
+
+StepCount(edit, step) {
+    edit.Value := Max(1, Min(999, ShotCount(edit) + step))
+    SaveChoices()
+}
+
+PickSight() {
+    list := Menu()
+    for i, name in sightNames
+        list.Add(name, ChooseSight, "Radio")
+    list.Check(sightList.Text)
+    WinGetPos &x, &y, , &h, sightList.ctrl
+    CoordMode "Menu", "Screen"
+    list.Show(x, y + h + 2)
+}
+
+ChooseSight(name, place, *) {
+    sightList.Value := place
+    SaveChoices()
+}
+
+PartUnder(hwnd) {
+    for part in parts
+        if part.ctrl.Hwnd = hwnd
+            return part
+    return 0
+}
+
+; Lights up what the mouse is on
+MenuHover(wp, lp, msg, hwnd) {
+    global hovered
+    part := PartUnder(hwnd)
+    if part = hovered
+        return
+    if hovered
+        hovered.hover := false, hovered.Draw()
+    hovered := part
+    if part and part.Has("click") {
+        part.hover := true, part.Draw()
+        SetTimer EndHover, 100
+    }
+}
+
+EndHover() {
+    global hovered
+    MouseGetPos , , , &over, 2
+    if hovered and over = hovered.ctrl.Hwnd
+        return
+    if hovered
+        hovered.hover := false, hovered.Draw()
+    hovered := 0
+    SetTimer EndHover, 0
+}
+
+MenuCursor(wp, lp, msg, hwnd) {
+    static hand := DllCall("LoadCursor", "ptr", 0, "ptr", 32649, "ptr")
+    if (part := PartUnder(wp)) and part.on and part.Has("click") {
+        DllCall("SetCursor", "ptr", hand)
+        return true
+    }
+}
+
+; ---------- DISCORD ----------
+
+; Only real Discord webhook links, so the log can never go anywhere else
+HookUrl() {
+    url := Trim(hookEdit.Value)
+    return RegExMatch(url, "^https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/[\w-]+$") ? url : ""
+}
+
+HookChanged(save := true) {
+    global hookDead := false, hookFails := 0, hookNext := 0
+    if Trim(hookEdit.Value) = ""
+        hookInfo.Text := "In Discord: channel settings, Integrations, Webhooks, New Webhook, Copy Webhook URL."
+    else
+        hookInfo.Text := HookUrl() = "" ? "That is not a Discord webhook link." : "Keep this link private. Anyone who has it can post in your channel."
+    if save
+        SaveChoices()
+}
+
+ToggleHook(part) {
+    Flip(part)
+    if part.Value and HookUrl() = ""
+        hookInfo.Text := "Paste a webhook link first, then the log is sent."
+}
+
+TestHook() {
+    global hookDead := false, hookFails := 0, hookNext := 0, hookTest
+    if HookUrl() = "" {
+        hookInfo.Text := "Paste a Discord webhook link first."
+        return
+    }
+    hookTest := true, hookInfo.Text := "Sending..."
+    hookQueue.Push("**Connected.** The log of " AppName " will show up here.")
+}
+
+; Runs twice a second. Never waits for Discord, so the hunt is not slowed down
+DiscordTick() {
+    global hookRequest, hookSentAt, hookCount, hookNext, hookFails, hookDead, hookTest
+    now := A_TickCount
+    CollectLog(now)
+    if hookRequest {
+        code := 0, wait := 0
+        try {
+            if !hookRequest.WaitForResponse(0) {
+                if now - hookSentAt < 15000
+                    return
+                hookRequest.Abort()
+            } else {
+                code := hookRequest.Status
+                if code = 429
+                    try wait := Number(hookRequest.GetResponseHeader("Retry-After"))
+            }
+        }
+        hookRequest := 0
+        if code >= 200 and code < 300 {
+            hookQueue.RemoveAt(1, Min(hookCount, hookQueue.Length)), hookNext := now + 2500
+            if hookFails
+                hookFails := 0, hookInfo.Text := "Discord works again."
+            if hookTest
+                hookInfo.Text := "It works. Look in your Discord channel.", hookTest := false
+        } else if code = 429
+            hookNext := now + Max(2000, Min(600, wait) * 1000 + 500)
+        else if code = 401 or code = 403 or code = 404 {
+            hookDead := true, hookTest := false, hookQueue.Length := 0
+            hookInfo.Text := "Discord does not know this webhook any more. Paste a new link."
+        } else {
+            hookFails += 1, hookNext := now + Min(60000, 3000 * 2 ** Min(5, hookFails))
+            hookInfo.Text := "Could not reach Discord" (code ? " (error " code ")" : "") ". Trying again..."
+            ; a message Discord refuses would block the rest
+            if code = 400
+                hookQueue.RemoveAt(1, Min(hookCount, hookQueue.Length))
+        }
+        return
+    }
+    if !hookQueue.Length or hookDead or now < hookNext or (url := HookUrl()) = ""
+        return
+    text := "", hookCount := 0
+    for line in hookQueue {
+        if StrLen(text) + StrLen(line) > 1800 and hookCount
+            break
+        text .= (text = "" ? "" : "`n") SubStr(line, 1, 1800), hookCount += 1
+    }
+    try {
+        web := ComObject("WinHttp.WinHttpRequest.5.1")
+        web.Open("POST", url, true)
+        web.SetRequestHeader("Content-Type", "application/json")
+        web.Send('{"username":"' AppName '","allowed_mentions":{"parse":[]},"content":"' JsonText(text) '"}')
+        hookRequest := web, hookSentAt := now
+    } catch
+        hookFails += 1, hookNext := now + 10000
+}
+
+; Moves finished lines of the log to the queue. A line that is still changing waits a
+; moment, and one that keeps changing (x2 clicked) is only sent again every 30 seconds
+CollectLog(now) {
+    sending := hookBox.Value and !hookDead and HookUrl() != ""
+    for i, line in logLines {
+        text := line.head (line.extra = "" ? "" : "`n-# " line.extra)
+        if line.alert
+            text := "**" text "**"
+        if text = line.sent
+            continue
+        if sending or (line.alert and !hookDead and HookUrl() != "") {
+            if (i = logLines.Length and now - line.changed < 2000) or (line.sent != "" and now - line.sentAt < 30000)
+                continue
+            hookQueue.Push("``" line.time "`` " text)
+            if hookQueue.Length > 200
+                hookQueue.RemoveAt(hookRequest ? hookCount + 1 : 1)
+        }
+        line.sent := text, line.sentAt := now
+    }
+}
+
+; Text the way JSON wants it
+JsonText(text) {
+    out := ""
+    loop parse text {
+        code := Ord(A_LoopField)
+        if A_LoopField = '"' or A_LoopField = "\"
+            out .= "\" A_LoopField
+        else
+            out .= code < 32 or code > 126 ? Format("\u{:04x}", code) : A_LoopField
+    }
+    return out
+}
+
+; ---------- SHOOTING RANGE ----------
+Scan() {
+    global clicks
+    if state != "running"
+        return
+    if MaxMinutes > 0 and A_TickCount - startedAt >= MaxMinutes * 60000 {
+        StopAll("Time limit reached. x2 clicked: " clicks)
+        return
+    }
+    hwnd := WinActive(Roblox)
+    if !hwnd
+        return
+    shot := Capture(hwnd)
+    if !shot
+        return
+    RecordShot(shot, RecordRange)
+    bubble := FindBubble(shot.bits, shot.w, shot.h, shot.w / 2560)
+    if bubble
+        Esp("bubble", 700, [["ring", bubble.x * 2560 / shot.w, bubble.y * 1369 / shot.h, 70, 0, "x2", 0xC04DFF]])
+    if !bubble or InNoClickZone(bubble.x / shot.w, bubble.y / shot.h)
+        return
+    if state != "running" or !WinActive(Roblox)
+        return
+
+    DllCall("SetCursorPos", "int", shot.x + bubble.x, "int", shot.y + bubble.y)
+    EspClick(bubble.x * 2560 / shot.w, bubble.y * 1369 / shot.h)
+    ; Roblox can miss an instant move, so nudge the mouse by one pixel
+    DllCall("mouse_event", "uint", 1, "int", 1, "int", 0, "uint", 0, "uptr", 0)
+    DllCall("mouse_event", "uint", 1, "int", -1, "int", 0, "uint", 0, "uptr", 0)
+    Sleep 20
+    if state != "running" or !WinActive(Roblox)
+        return
+    Click "Down"
+    Sleep ClickHold
+    Click "Up"
+    clicks += 1
+    if state = "running"
+        Say("x2 clicked: " clicks)
+    Sleep AfterClick
+}
+
+; ---------- HUNTING ----------
+; Walk back to the line, zoom to max range, sweep the scope around, shoot the
+; best labelled animal, click through the catch, repeat.
+class HuntStop extends Error {
+}
+; Stops for good, also when it should keep going by itself
+class HuntEnd extends HuntStop {
+}
+; Roblox is gone. why = "focus", "closed", "left" or "disconnected"
+class HuntLost extends HuntStop {
+    __New(message, why, code := 0) {
+        super.__New(message)
+        this.why := why, this.code := code
+    }
+}
+
+Hunt() {
+    id := runId, message := "", again := { fails: 0, rejoins: 0, kicks: 0 }, before := hunts
+    loop {
+        problem := 0
+        try
+            HuntRounds(id)
+        catch HuntStop as e
+            problem := e
+        catch as e {
+            if !recoverBox.Value {
+                ReleaseKeys()
+                throw e
+            }
+            problem := HuntStop("Something went wrong: " e.Message)
+            LogRun("Error in line " e.Line ": " e.Message " " e.Extra)
+        } finally
+            ReleaseKeys()
+        message := problem.Message
+        if problem is HuntEnd or !recoverBox.Value or state != "running" or runId != id
+            break
+        ; every shot shows that it works again
+        if hunts > before
+            before := hunts, again.fails := 0, again.rejoins := 0
+        try
+            Recover(id, problem, again)
+        catch HuntStop as e {
+            message := e.Message
+            break
+        }
+    }
+    if state = "running" and runId = id {
+        StopAll(message)
+        ; not when you stopped it yourself or the time was up
+        if recoverBox.Value and message != "" and !(message ~= "^(Stopped: Roblox was not|Stopped: you closed|Time limit)")
+            MarkAlert()
+    }
+}
+
+HuntRounds(id) {
+    global hunts, viewX, viewY, pxPerCount, sinceEquip, equipFails, sinceSell, sellFails, indexCheck, indexShots, caught
+    loop {
+        if !InScope(id) {
+            if ScreenKind(Look(id)) = "movie" {
+                ; a catch is still going
+                caught := ""
+                FinishCatch(id)
+                if pickIndex.Value and indexZone
+                    IndexCaught()
+            }
+            LeaveRange(id)
+            CloseAnimals(id)
+            sellNow := sellBox.Value and sinceSell >= ShotCount(sellEdit)
+            equipped := false
+            if sellNow or (equipBox.Value and sinceEquip >= ShotCount(equipEdit)) {
+                ; if it fails, try again after the next shot, but not forever
+                equipped := EquipBest(id, sellNow)
+                if equipped or (equipFails += 1) >= 3
+                    sinceEquip := 0, equipFails := 0
+            }
+            if sellNow {
+                ; never sell unless the best animals were equipped just now
+                if !equipped
+                    Say("Not selling, because equip best did not work")
+                if (equipped and SellAnimals(id)) or (sellFails += 1) >= 3
+                    sinceSell := 0, sellFails := 0
+            }
+            if pickIndex.Value and (indexCheck or !indexNeed.Length)
+                ReadIndex(id)
+            CloseAnimals(id)
+            Say("Walking to the line...")
+            ReachLine(id)
+            WaitForScope(id, pickIndex.Value and indexZone and indexNeed.Length)
+            viewX := 0, viewY := 0
+        }
+        ; if you start it inside the scope the index is not known yet, so the first shot is a normal one
+        indexing := pickIndex.Value and indexZone and indexNeed.Length
+        if indexing and GoToIndexZone(id)
+            rank := FindForIndex(id)
+        else {
+            Say("Zooming to max range...")
+            ZoomToMax(id)
+            if !pxPerCount {
+                ; the measuring needs walls and trees, so first get the scope out of the sky
+                if ScopeSky(Look(id)) > 0.3 {
+                    pxPerCount := Number(IniRead(SettingsFile, "Scope", "PixelsPerStep", 3.25))
+                    AlignScope(id)
+                    pxPerCount := 0
+                }
+                Calibrate(id)
+            }
+            AlignScope(id)
+            FindZone(Look(id))
+            if indexing {
+                CheckIndexRange()
+                ZoomToZone(id, indexZone)
+                rank := FindForIndex(id)
+            } else
+                rank := FindAndShoot(id)
+        }
+        if rank and !ShotHit(id) {
+            Say("Missed. Trying again...")
+            continue
+        }
+        if rank {
+            LogScan(rank)
+            hunts += 1, sinceEquip += 1, sinceSell += 1
+            Say("Shot " (RankNames[rank] ~= "^[AEIU]" ? "an " : "a ") RankNames[rank] ". Total shots: " hunts "`nSaw: " ListText(seen))
+            caught := "", indexShots += 1
+            FinishCatch(id)
+            if indexing
+                IndexCaught()
+        }
+    }
+}
+
+; Is the scope open? Flashes in the game color its black edge for a moment, so look again before saying no
+InScope(id) {
+    loop 7 {
+        shot := Look(id), kind := ScreenKind(shot)
+        if kind = "scope"
+            return true
+        if kind = "movie" or (kind = "home" and PawButton(shot))
+            return false
+        Pause2(130, id)
+    }
+    return false
+}
+
+Say(text) {
+    LogRun(text)
+    AddLog(text)
+    status.Text := text
+}
+
+; Stops the hunt when you pressed stop or left Roblox
+Check(id) {
+    static looked := 0
+    Still(id)
+    if recoverBox.Value and A_TickCount - looked > 2000 {
+        looked := A_TickCount
+        if gone := WatchLog()
+            throw HuntLost(gone.left ? "Roblox left the game" : "Roblox was disconnected", gone.left ? "left" : "disconnected", gone.code)
+    }
+    if !WinActive(Roblox)
+        throw HuntLost("Stopped: Roblox was not in front", WinExist(Roblox) ? "focus" : "closed")
+}
+
+; Only whether the hunt is still on, also while Roblox is closed
+Still(id) {
+    if state != "running" or runId != id
+        throw HuntEnd("")
+    if MaxMinutes > 0 and A_TickCount - startedAt >= MaxMinutes * 60000
+        throw HuntEnd("Time limit reached. Shots: " hunts)
+}
+
+WaitStill(ms, id) {
+    end := A_TickCount + ms
+    while A_TickCount < end {
+        Still(id)
+        Sleep Min(100, Max(1, end - A_TickCount))
+    }
+}
+
+; ---------- KEEP GOING ----------
+; Called after a problem. Comes back when the hunt can go on, or throws HuntEnd to stop.
+Recover(id, problem, again) {
+    why := problem is HuntLost ? problem.why : "", code := why = "" ? 0 : problem.code
+    text := problem.Message
+    if why = "focus" {
+        ; when Roblox crashes, its window takes a moment to go away
+        WaitStill(1500, id)
+        if !WinExist(Roblox)
+            why := "closed"
+        else if gone := WatchLog()
+            why := gone.left ? "left" : "disconnected", code := gone.code
+    }
+    if why = "closed" {
+        ; when you close Roblox it writes that in its log. When it crashes it writes nothing
+        WaitStill(2500, id)
+        gone := WatchLog(false, true), byYou := gone and gone.left
+    } else
+        byYou := why = "focus" or why = "left"
+    ; you did this yourself, so don't get in your way
+    if byYou and A_TimeIdlePhysical < AwayTime
+        throw HuntEnd(why = "focus" ? "Stopped: Roblox was not in front" : "Stopped: you closed Roblox")
+    if why = "focus" {
+        Alert("Another window came in front of Roblox. Going back...")
+        BringBack(id)
+        return
+    }
+    if why = "" or why = "disconnected" {
+        shot := WinActive(Roblox) ? Capture(WinActive(Roblox)) : 0
+        if shot and box := DisconnectBox(shot)
+            why := "disconnected", code := box.code ? box.code : code
+    }
+    if why = "" {
+        again.fails += 1
+        if again.fails < 3 {
+            ; starting over once did not help, so also begin from a fresh place
+            if again.fails = 2
+                global needReset := true
+            Alert("Problem: " text ". Starting over...")
+            WaitStill(2000, id)
+            return
+        }
+        again.fails := 0
+        text := "Still stuck: " text
+    } else
+        text := why = "closed" ? "Roblox closed" : why = "left" ? "Roblox left the game" : "Roblox disconnected" (code ? " (error " code ")" : "")
+    ; rejoining would only throw out your other device
+    if code = 273 or code = 264
+        throw HuntEnd("Stopped: your account joined from another device")
+    if code = 267 and (again.kicks += 1) > 1
+        throw HuntEnd("Stopped: the game kicked you twice")
+    loop {
+        if (again.rejoins += 1) > RejoinWait.Length
+            throw HuntEnd("Stopped: could not get back in the game after " RejoinWait.Length " tries")
+        wait := RejoinWait[again.rejoins]
+        Alert(text ". Joining again in " (wait < 60 ? wait " seconds" : wait // 60 (wait < 120 ? " minute" : " minutes")) "...")
+        WaitStill(wait * 1000, id)
+        if Rejoin(id) {
+            Alert("Back in the game. The hunt goes on")
+            return
+        }
+        text := "Could not get in the game"
+    }
+}
+
+; Puts Roblox in front again. A locked screen can keep that from working for a while
+BringBack(id) {
+    loop 120 {
+        try WinActivate Roblox
+        WaitStill(1000, id)
+        if WinActive(Roblox)
+            return
+        if !WinExist(Roblox)
+            return
+        if A_Index > 5
+            WaitStill(29000, id)
+        if A_TimeIdlePhysical < 3000
+            throw HuntEnd("Stopped: Roblox was not in front")
+    }
+    throw HuntEnd("Stopped: could not bring Roblox to the front")
+}
+
+; Closes the Roblox window that was used and opens the game again. True when you are at home in it
+Rejoin(id) {
+    global huntWin, pxPerCount, walkSide
+    CloseRoblox(id)
+    Say("Opening the game...")
+    try OpenGame()
+    catch
+        return false
+    start := A_TickCount, good := 0
+    while A_TickCount - start < 150000 {
+        WaitStill(1000, id)
+        if !WinActive(Roblox) {
+            good := 0
+            if WinExist(Roblox)
+                try WinActivate Roblox
+            continue
+        }
+        shot := Capture(WinActive(Roblox))
+        ; the paw button only shows when the game has loaded
+        good := shot and ScreenKind(shot) = "home" and PawButton(shot) ? good + 1 : 0
+        if good >= 4 {
+            huntWin := WinActive(Roblox), pxPerCount := 0, walkSide := ""
+            WatchLog(true)
+            return true
+        }
+    }
+    if shot := Capture(WinActive(Roblox)) {
+        DirCreate A_ScriptDir "\shots"
+        SaveJpeg(shot, A_ScriptDir "\shots\rejoin.jpg")
+    }
+    return false
+}
+
+OpenGame() => Run("roblox://experiences/start?placeId=" PlaceId)
+
+CloseRoblox(id) {
+    global huntWin
+    if !huntWin or !WinExist(huntWin) or WinGetProcessName(huntWin) != "RobloxPlayerBeta.exe"
+        huntWin := WinExist(Roblox)
+    if !huntWin
+        return
+    pid := WinGetPID(huntWin)
+    try WinClose huntWin
+    loop 80 {
+        if !ProcessExist(pid)
+            break
+        WaitStill(100, id)
+    }
+    if ProcessExist(pid)
+        try ProcessClose pid
+    huntWin := 0
+    WaitStill(2000, id)
+}
+
+; Reads what Roblox added to its own log. Returns 0, or how it lost the game: left = back to
+; the Roblox menu, code = the error number if there is one. fresh starts at the end of the log,
+; atOnce does not wait to see whether it joins another server
+WatchLog(fresh := false, atOnce := false) {
+    static path := "", place := 0, rest := "", lostAt := 0, left := false, code := 0
+    if fresh {
+        path := NewestLog(), rest := "", lostAt := 0, left := false, code := 0
+        try place := FileGetSize(path)
+        return 0
+    }
+    if path = ""
+        return 0
+    try {
+        f := FileOpen(path, "r", "UTF-8-RAW")
+        if f.Length > place {
+            f.Pos := place, part := Buffer(Min(f.Length - place, 4000000))
+            got := f.RawRead(part), place += got, rest .= StrGet(part, got, "UTF-8")
+        }
+        f.Close()
+    } catch
+        return 0
+    if lastEnd := InStr(rest, "`n", , -1) {
+        loop parse SubStr(rest, 1, lastEnd), "`n", "`r"
+            switch what := LogEvent(A_LoopField, &number) {
+                case "join": lostAt := 0, left := false, code := 0
+                case "left": left := true, lostAt := lostAt ? lostAt : A_TickCount
+                case "lost": lostAt := lostAt ? lostAt : A_TickCount, code := number ? number : code
+            }
+        rest := SubStr(rest, lastEnd + 1)
+    }
+    ; going to another server also disconnects for a moment
+    return lostAt and (atOnce or A_TickCount - lostAt > 4000) ? { left: left, code: code } : 0
+}
+
+LogEvent(line, &number) {
+    number := 0
+    if InStr(line, "! Joining game")
+        return "join"
+    if InStr(line, "SignalR")
+        return ""
+    if InStr(line, "returnToLuaApp: (stage:UGCGame)") or InStr(line, "leaveUGCGameInternal") or InStr(line, "SingleSurfaceApp] shutDown:")
+        return "left"
+    if line ~= "Client:Disconnect" or line ~= "i)Network\w*\].*(connection lost|lost connection|disconnect\w*\b.*\breason)" {
+        if RegExMatch(line, "i)reason\D{0,12}(\d{3})\b", &m)
+            number := Integer(m[1])
+        return "lost"
+    }
+    return ""
+}
+
+; The log of the Roblox that joined a game last
+NewestLog() {
+    names := ""
+    loop files EnvGet("LOCALAPPDATA") "\Roblox\logs\*_Player_*.log"
+        if !InStr(A_LoopFileName, "CrashHandler")
+            names .= RegExReplace(A_LoopFileName, "^.*?_(\d+T\d+Z)_.*$", "$1") "|" A_LoopFileFullPath "`n"
+    loop parse Sort(RTrim(names, "`n"), "R"), "`n" {
+        file := SubStr(A_LoopField, InStr(A_LoopField, "|") + 1)
+        try {
+            if InStr(FileRead(file, "UTF-8"), "! Joining game")
+                return file
+        }
+        if A_Index >= 6
+            break
+    }
+    return ""
+}
+
+; The gray box of Roblox itself, with "Disconnected" and an error code. Or 0
+DisconnectBox(shot) {
+    for size in [1, 2] {
+        text := StrUpper(ReadPart(shot, 880, 420, 800, 520, size, PaleInk))
+        if !(text ~= "DISCONNECT|RECONNECT|ERRORCODE|JOINERROR")
+            continue
+        ; the small gray letters under the title need a softer look
+        for size2 in [2, 3] {
+            text := StrUpper(ReadPart(shot, 1060, 560, 440, 260, size2, BoxInk))
+            if RegExMatch(text, "CODE\W{0,3}(\d{3})", &m)
+                return { code: Integer(m[1]) }
+            if text ~= "SAMEACCOUNT|DIFFERENTDEVICE|ANOTHERDEVICE"
+                return { code: 273 }
+        }
+        return { code: 0 }
+    }
+    return 0
+}
+
+BoxInk(c) => 255 - Max(0, Min(255, Round((Min((c >> 16) & 255, (c >> 8) & 255, c & 255) - 62) * 1.9)))
+PaleInk(c) => ((c >> 16) & 255) > 150 and ((c >> 8) & 255) > 150 and (c & 255) > 150 ? 0 : 255
+
+; Keeps the computer awake, and lets A_TimeIdlePhysical tell your own mouse and keys from the macro's
+StayAwake(on) {
+    on := on and recoverBox.Value
+    DllCall("SetThreadExecutionState", "uint", on ? 0x80000003 : 0x80000000)
+    InstallMouseHook on
+    InstallKeybdHook on
+}
+
+; A message that also goes to Discord when only the link is filled in
+Alert(text) {
+    Say(text)
+    MarkAlert()
+}
+MarkAlert() => logLines.Length ? logLines[logLines.Length].alert := true : 0
+
+Pause2(ms, id) {
+    end := A_TickCount + ms
+    ; Saves what the last look saw. Done here so it never delays a decision
+    if lastShot
+        RecordShot(lastShot, RecordEvery)
+    while A_TickCount < end {
+        Check(id)
+        Sleep Min(20, Max(1, end - A_TickCount))
+    }
+}
+
+Look(id) {
+    Check(id)
+    shot := Capture(WinActive(Roblox))
+    if !shot
+        throw HuntStop("Could not read the Roblox window")
+    global lastShot := shot
+    return shot
+}
+
+; x and y are positions in a 2560 x 1369 window
+At(shot, x, y) => Pixel(shot.bits, shot.w, shot.h, x * shot.w / 2560, y * shot.h / 1369)
+Brightest(c) => Max((c >> 16) & 255, (c >> 8) & 255, c & 255)
+
+; "scope", "movie" (black bars), "dark" (fading) or "home"
+; Uses many spots and lets most of them decide, so the chat can cover a few.
+ScreenKind(shot) {
+    static barSpots := [[300, 60], [800, 60], [1280, 60], [1750, 60], [2200, 60], [300, 1340], [750, 1340], [1280, 1340], [1800, 1340], [2300, 1340]]
+    static sideSpots := [[400, 684], [350, 1050], [500, 1200], [2200, 684], [2420, 684], [2150, 300], [2400, 350], [2400, 980], [2150, 1100], [2300, 850]]
+    static midSpots := [[1030, 500], [1530, 500], [1030, 850], [1530, 850], [1280, 1000]]
+    bars := DarkShare(shot, barSpots, 16) >= 0.7
+    sides := DarkShare(shot, sideSpots, 16) >= 0.7
+    if bars and sides
+        return Sees(DarkShare(shot, midSpots, 60) <= 0.4 ? "scope" : "dark")
+    if bars
+        return Sees("movie")
+    if DarkShare(shot, sideSpots, 75) >= 0.8 and DarkShare(shot, midSpots, 75) >= 0.6
+        return Sees("dark")
+    return Sees("home")
+}
+
+; Which part of these spots is darker than the limit. Spots under our own menu don't count.
+DarkShare(shot, spots, limit) {
+    dark := 0, seen := 0
+    try {
+        ui.GetPos(&mx, &my, &mw, &mh)
+        mx -= shot.x, my -= shot.y
+    } catch
+        mx := -9999, my := 0, mw := 0, mh := 0
+    for p in spots {
+        x := p[1] * shot.w / 2560, y := p[2] * shot.h / 1369
+        if x >= mx - 4 and x <= mx + mw + 4 and y >= my - 4 and y <= my + mh + 4
+            continue
+        seen += 1
+        if Brightest(Pixel(shot.bits, shot.w, shot.h, x, y)) < limit
+            dark += 1
+    }
+    return seen ? dark / seen : 0
+}
+
+; The zoom bar on the left is red all the way up at max range
+AtMaxRange(shot) {
+    for y in [530, 545, 560, 575, 600] {
+        c := At(shot, 126, y)
+        if ((c >> 16) & 255) < 200 or ((c >> 8) & 255) > 140 or (c & 255) > 120
+            return false
+    }
+    return true
+}
+
+; Pale letters of "CLICK TO CONTINUE" at the bottom
+HasContinue(shot) {
+    n := 0
+    loop 155 {
+        c := At(shot, 1124 + A_Index * 2, 1310)
+        r := (c >> 16) & 255, b := c & 255
+        if r > 90 and Abs(r - b) < 16
+            n += 1
+    }
+    return n >= 15 and n <= 130
+}
+
+; ---- lining up the camera ----
+; Turns the right mouse button on, moves the mouse, and lets go: that turns the camera
+TurnCamera(dx, dy, id) {
+    Click "Right Down"
+    try {
+        Pause2(40, id)
+        while dx != 0 or dy != 0 {
+            sx := Max(-20, Min(20, dx)), sy := Max(-20, Min(20, dy))
+            DllCall("mouse_event", "uint", 1, "int", sx, "int", sy, "uint", 0, "uptr", 0)
+            dx -= sx, dy -= sy
+            DllCall("Sleep", "uint", 4)
+        }
+        Pause2(40, id)
+    } finally
+        Click "Right Up"
+}
+
+ClickAt(shot, x, y) {
+    EspClick(x, y)
+    DllCall("SetCursorPos", "int", Round(shot.x + x * shot.w / 2560), "int", Round(shot.y + y * shot.h / 1369))
+    DllCall("mouse_event", "uint", 1, "int", 1, "int", 0, "uint", 0, "uptr", 0)
+    DllCall("mouse_event", "uint", 1, "int", -1, "int", 0, "uint", 0, "uptr", 0)
+    Sleep 30
+    Click "Down"
+    Sleep ClickHold
+    Click "Up"
+}
+
+; The red LEAVE button of the shooting range
+AtRange(shot) {
+    n := 0
+    for p in [[1090, 1225], [1090, 1310], [1470, 1225], [1470, 1310], [1160, 1210], [1400, 1210]] {
+        c := At(shot, p[1], p[2])
+        if ((c >> 16) & 255) > 185 and ((c >> 8) & 255) < 130 and (c & 255) < 130 and ((c >> 16) & 255) - ((c >> 8) & 255) > 90
+            n += 1
+    }
+    return n >= 5
+}
+
+; Gets out of the shooting range if you ended up in it
+LeaveRange(id) {
+    loop 5 {
+        shot := Look(id)
+        if !AtRange(shot)
+            return
+        Say("Leaving the shooting range...")
+        ClickAt(shot, 1280, 1265)
+        Pause2(900, id)
+    }
+}
+
+; Looks straight down, so the orange line can be seen whichever way the camera was
+; turned. Returns the line, 0 if it cannot find it, or "gone" if you are not at home any more
+LookDown(id) {
+    shot := Look(id)
+    ; the mouse must be over the game, not over a button
+    DllCall("SetCursorPos", "int", Round(shot.x + shot.w * 0.3), "int", Round(shot.y + shot.h * 0.7))
+    TurnCamera(0, 900, id)
+    Pause2(120, id)
+    loop 4 {
+        shot := Look(id)
+        if ScreenKind(shot) != "home"
+            return "gone"
+        if line := FindLine(shot)
+            return line
+        if A_Index = 2 and SkyShare(shot) > 0.15
+            TurnCamera(0, -1800, id)
+        loop 4 {
+            Click "WheelDown"
+            Pause2(40, id)
+        }
+        Pause2(150, id)
+    }
+    LogRun("Cannot see the line from above")
+    return 0
+}
+
+; Gets to the line. When it cannot see the line or gets stuck, it resets your character first
+ReachLine(id) {
+    global needReset
+    static useless := 0    ; resets in a row that did not help
+    fresh := needReset, needReset := false
+    if fresh and useless < 2
+        ResetCharacter(id)
+    else
+        fresh := false
+    if WalkFromAbove(id) {
+        useless := 0
+        return
+    }
+    if !fresh and useless < 2 {
+        fresh := true
+        if ResetCharacter(id) and WalkFromAbove(id) {
+            useless := 0
+            return
+        }
+    }
+    if fresh
+        useless += 1
+    WalkToLine(id)
+}
+
+; Resets your character with the Roblox menu: Esc, R, Enter. Only at home, never in the scope.
+; Returns true when you are back
+ResetCharacter(id) {
+    global walkSide
+    if ScreenKind(Look(id)) != "home"
+        return false
+    Say("Resetting your character...")
+    for step in [["Escape", 700], ["r", 600], ["Enter", 5500]] {
+        Check(id)
+        Send "{" step[1] " down}"
+        Sleep 50
+        Send "{" step[1] " up}"
+        Pause2(step[2], id)
+    }
+    walkSide := "", start := A_TickCount, good := 0, closed := false
+    while A_TickCount - start < 14000 {
+        shot := Look(id)
+        ; the paw button does not show while the menu is open or the game is still loading you in
+        good := ScreenKind(shot) = "home" and PawButton(shot) ? good + 1 : 0
+        if good >= 4
+            return true
+        if !closed and !good and A_TickCount - start > 7000 {
+            closed := true
+            Send "{Escape}"
+        }
+        Pause2(200, id)
+    }
+    LogRun("Not back after resetting the character")
+    return false
+}
+
+; Looks down and walks to the line. Returns false if it cannot find the line.
+WalkFromAbove(id) {
+    static keysFor := [["d"], ["d", "s"], ["s"], ["s", "a"], ["a"], ["a", "w"], ["w"], ["w", "d"]]
+    shot := Look(id)
+    if ScreenKind(shot) != "home"
+        return true
+    if !(line := LookDown(id)) {
+        ; something blocks the camera, so try once more from a few steps up the screen
+        HoldKeys(["w"])
+        try
+            Pause2(900, id)
+        finally
+            HoldKeys("")
+        if !(line := LookDown(id))
+            return false
+    }
+    if line = "gone"
+        return true
+    start := A_TickCount, held := "", lost := 0, best := 1e9, bestAt := start, detour := 0, close := 0, wasBeside := -1
+    try {
+        loop {
+            shot := Look(id)
+            if ScreenKind(shot) != "home"
+                return true
+            now := A_TickCount
+            if now - start > 25000
+                return false
+            if AtRange(shot) {
+                Steer("")
+                LeaveRange(id)
+                continue
+            }
+            ; right at the line: just keep going until the hunt opens
+            if close {
+                if now - close > 3000
+                    close := 0, best := 1e9, bestAt := now
+                Pause2(40, id)
+                continue
+            }
+            if !(line := FindLine(shot)) {
+                lost += 1
+                if lost > 12
+                    return false
+                Pause2(60, id)
+                continue
+            }
+            lost := 0
+            goal := LineGoal(line)
+            dx := goal.x - 64, dy := goal.y - 33.5, away := Sqrt(dx * dx + dy * dy)
+            ; the goal moved, so start measuring progress again
+            if goal.beside != wasBeside
+                wasBeside := goal.beside, best := 1e9
+            if away < best - 0.7
+                best := away, bestAt := now
+            if now - bestAt > 900 {
+                ; something is in the way: jump, then try around it on either side
+                detour += 1
+                Say(detour = 1 ? "Stuck, jumping" : "Stuck, going around")
+                Send "{Space down}"
+                if detour > 1
+                    Steer(keysFor[Mod(Sector(dx, dy) - 1 + (Mod(detour, 2) ? 2 : 6), 8) + 1])
+                Pause2(detour = 1 ? 150 : 500 + 200 * Min(4, detour), id)
+                Send "{Space up}"
+                best := 1e9, bestAt := A_TickCount
+                continue
+            }
+            Steer(keysFor[Sector(dx, dy)])
+            if away < 5 and !goal.beside
+                close := now
+            Pause2(40, id)
+        }
+    } finally
+        Send "{w up}{a up}{s up}{d up}{Space up}"
+
+    ; 1 = right, 2 = right and down, 3 = down, and so on around
+    Sector(x, y) => Mod(Round(DllCall("msvcrt\atan2", "double", y, "double", x, "cdecl double") / 0.7853981634) + 8, 8) + 1
+
+    Steer(keys) {
+        names := ""
+        if keys
+            for k in keys
+                names .= k
+        if names = held
+            return
+        loop parse "wasd"
+            if InStr(held, A_LoopField) and !InStr(names, A_LoopField)
+                Send "{" A_LoopField " up}"
+        loop parse names
+            if !InStr(held, A_LoopField)
+                Send "{" A_LoopField " down}"
+        held := names
+    }
+}
+
+; Where to walk: the nearest place on the line, but not too near its ends, as there are walls
+LineGoal(line) {
+    along := (64 - line.x) * line.ux + (33.5 - line.y) * line.uy
+    from := line.from + (line.openFrom ? 0 : (line.to - line.from) * 0.25)
+    to := line.to - (line.openTo ? 0 : (line.to - line.from) * 0.25)
+    beside := (along < line.from + 1 and !line.openFrom) or (along > line.to - 1 and !line.openTo)
+    along := Max(from, Min(to, along))
+    x := line.x + along * line.ux, y := line.y + along * line.uy
+    ; while still beside the line, stay in front of the wall and only go sideways
+    if beside {
+        side := (64 - line.x) * -line.uy + (33.5 - line.y) * line.ux
+        gap := Min(Abs(side), 9) * (side > 0 ? 1 : -1)
+        x += -line.uy * gap, y += line.ux * gap
+    }
+    Esp("goal", 500, [["line", 1280, 680, x * 20 + 10, y * 20 + 10, "", 0x4DD2FF], ["ring", x * 20 + 10, y * 20 + 10, 26, 0, "Walking here", 0x4DD2FF]])
+    return { x: x, y: y, beside: beside }
+}
+
+; Finds the long orange line in a grid of 128 cells wide. Returns its middle, direction and ends, or 0
+; Its glow often makes a part of it too pale, so a found piece is followed to both real ends.
+; If that is still short, or there is nothing, it looks again for paler orange and takes the longest
+FindLine(shot) {
+    line := FindOrange(shot, false)
+    if line
+        line := WholeLine(shot, line)
+    if line and line.to - line.from >= 40
+        return EspLine(line)
+    if pale := FindOrange(shot, true)
+        pale := WholeLine(shot, pale)
+    return EspLine(!line or (pale and pale.to - pale.from > line.to - line.from) ? pale : line)
+}
+
+; Makes a piece of the line as long as the line really is
+WholeLine(shot, line) {
+    ends := TraceLine(shot, line), a := ends[1], b := ends[2]
+    long := Sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2)
+    if long <= line.to - line.from
+        return line
+    rows := shot.h * 128 / shot.w, line.ux := (b.x - a.x) / long, line.uy := (b.y - a.y) / long
+    line.from := (a.x - 0.5 - line.x) * line.ux + (a.y - 0.5 - line.y) * line.uy
+    line.to := (b.x - 0.5 - line.x) * line.ux + (b.y - 0.5 - line.y) * line.uy
+    line.openFrom := AtEdge(a), line.openTo := AtEdge(b)
+    return line
+
+    ; the line goes on outside the picture there
+    AtEdge(p) => p.x < 3 or p.x > 124 or p.y > rows - 4 or p.y < 5
+}
+
+FindOrange(shot, pale) {
+    cell := shot.w / 128, rows := Min(68, Floor(shot.h / cell)), grid := Map(), order := []
+    loop rows - 5 {
+        gy := A_Index + 3
+        loop 128 {
+            gx := A_Index - 1, n := 0
+            ; the buttons on the left and right
+            if (gx < 8 and gy > 21 and gy < 42) or (gx > 110 and gy < 38)
+                continue
+            for p in [[0.5, 0.5], [0.2, 0.2], [0.8, 0.2], [0.2, 0.8], [0.8, 0.8]] {
+                c := NumGet(shot.bits, (Floor((gy + p[2]) * cell) * shot.w + Floor((gx + p[1]) * cell)) * 4, "uint")
+                g := (c >> 8) & 255
+                if pale ? IsLine(c) and ((c >> 16) & 255) - (c & 255) > 100 : ((c >> 16) & 255) > 215 and g > 105 and g < 200 and (c & 255) < 95 and ((c >> 16) & 255) - g > 50 and g - (c & 255) > 55
+                    n += 1
+                else if A_Index = 1 and n = 0 and p[1] = 0.8 and p[2] = 0.2
+                    break
+            }
+            if n >= 3
+                grid[gy * 128 + gx] := 0, order.Push([gx, gy])
+        }
+    }
+    best := 0
+    for start in order {
+        if grid[start[2] * 128 + start[1]]
+            continue
+        grid[start[2] * 128 + start[1]] := 1
+        group := [start], k := 1
+        while k <= group.Length {
+            c := group[k], k += 1
+            ; the line has a checker pattern and people stand on it, so jump small gaps
+            loop 7 {
+                y := c[2] + A_Index - 4
+                loop 7 {
+                    x := c[1] + A_Index - 4
+                    if x >= 0 and x < 128 and grid.Get(y * 128 + x, 1) = 0
+                        grid[y * 128 + x] := 1, group.Push([x, y])
+                }
+            }
+        }
+        if group.Length < 18 or (best and group.Length <= best.n)
+            continue
+        ; middle and main direction
+        mx := 0, my := 0, xx := 0, yy := 0, xy := 0, n := group.Length
+        for c in group
+            mx += c[1], my += c[2]
+        mx /= n, my /= n
+        for c in group
+            xx += (c[1] - mx) ** 2, yy += (c[2] - my) ** 2, xy += (c[1] - mx) * (c[2] - my)
+        root := Sqrt((xx - yy) ** 2 + 4 * xy * xy), long := (xx + yy + root) / 2 / n, thin := (xx + yy - root) / 2 / n
+        if long < 7.6 * Max(0.3, thin)
+            continue
+        angle := 0.5 * DllCall("msvcrt\atan2", "double", 2 * xy, "double", xx - yy, "cdecl double")
+        ux := Cos(angle), uy := Sin(angle), from := 1e9, to := -1e9
+        for c in group {
+            d := (c[1] - mx) * ux + (c[2] - my) * uy
+            from := Min(from, d), to := Max(to, d)
+        }
+        ; more things are pale orange, so then it must also be really long and filled
+        if pale and (to - from < 18 or group.Length < (to - from) * 1.9)
+            continue
+        best := { n: n, x: mx, y: my, ux: ux, uy: uy, from: from, to: to, openFrom: AtEdge(mx + from * ux, my + from * uy), openTo: AtEdge(mx + to * ux, my + to * uy) }
+    }
+    return best
+
+    ; the line goes on outside the picture there
+    AtEdge(x, y) => x < 3 or x > 124 or y > rows - 4 or y < 5
+}
+
+; How much of the picture is blue sky
+SkyShare(shot) {
+    n := 0
+    for c in SpotColors(shot)
+        if IsSky(c)
+            n += 1
+    return n / 475
+}
+
+IsSky(c) => (c & 255) > 190 and (c & 255) - ((c >> 16) & 255) > 90 and ((c >> 8) & 255) - ((c >> 16) & 255) > 10
+
+; Points the scope straight at the field. The MAX RANGE sign stands in the middle of it,
+; so that shows how far off the scope is. Without the sign it goes by the sky.
+AlignScope(id) {
+    global viewX, viewY
+    ; back to where the scope was before the last sweep
+    if viewX or viewY {
+        MoveMouseBy(-viewX, -viewY, id)
+        Pause2(120, id)
+    }
+    turned := 0, moved := false
+    loop 14 {
+        shot := Look(id)
+        if ScreenKind(shot) != "scope"
+            break
+        sign := FindSign(shot, A_Index > 1)
+        if sign {
+            dx := sign.x - 1355, dy := sign.y - 705
+            if Abs(dx) < 90 and Abs(dy) < 80
+                break
+            LogRun("Lining up the scope: " Round(dx) ", " Round(dy) " pixels off")
+            MoveMouseBy(Round(dx / pxPerCount), Round(dy / pxPerCount), id)
+            Pause2(120, id)
+            continue
+        }
+        ; no sign: an animal may be in front of it. About a fifth of the scope is sky when it is straight
+        sky := ScopeSky(shot)
+        if sky > 0.3 {
+            LogRun("Lining up the scope: too high, " Round(sky * 100) "% sky")
+            MoveMouseBy(0, Round(Min(700, (sky - 0.21) * 968) / pxPerCount), id)
+            moved := true
+        } else {
+            ; if nothing was off so far, trust it. Otherwise look around for the sign
+            if sky >= 0.17 and (!moved or turned >= 6)
+                break
+            moved := true, turned += 1
+            if turned > 6
+                break
+            step := [[350, 0], [-700, 0], [1050, 0], [-1400, 0], [700, 0], [0, -150]][turned]
+            MoveMouseBy(Round(step[1] / pxPerCount), Round(step[2] / pxPerCount), id)
+        }
+        Pause2(120, id)
+    }
+    viewX := 0, viewY := 0
+}
+
+; Part of the scope that shows sky
+ScopeSky(shot) {
+    n := 0, all := 0
+    loop 11 {
+        y := 250 + (A_Index - 1) * 88
+        loop 9 {
+            x := 900 + (A_Index - 1) * 95
+            all += 1
+            if IsSky(At(shot, x, y))
+                n += 1
+        }
+    }
+    return n / all
+}
+
+; Middle of the word RANGE of the MAX RANGE sign, in a 2560 x 1369 picture. Or 0
+FindSign(shot, everywhere) {
+    s := shot.w / 2560
+    x0 := everywhere ? 730 : 1000, y0 := everywhere ? 240 : 540, w := everywhere ? 1100 : 600, h := everywhere ? 900 : 300
+    for line in LetterLines(shot, Round(x0 * s), Round(y0 * s), Round(w * s), Round(h * s), s * 1.75) {
+        if line.n < 4 or line.n > 9
+            continue
+        text := StrUpper(ReadLine(line, shot.w // 2 - Round(x0 * s), 1))
+        if InStr(text, "RANG") or InStr(text, "ANGE") or WordDistance(text, "RANGE") <= 1 {
+            Esp("sign", 600, [["box", x0 + line.x0 / s - 8, y0 + line.y0 / s - 8, (line.x1 - line.x0) / s + 16, (line.y1 - line.y0) / s + 16, "Max range sign", 0x4DD2FF]], true)
+            return { x: x0 + line.x1 / s - 72, y: y0 + (line.y0 + line.y1) / 2 / s }
+        }
+    }
+    return 0
+}
+
+; After a hit the scope closes at once. If it is still open, the shot missed
+ShotHit(id) {
+    start := A_TickCount
+    while A_TickCount - start < 1500 {
+        Pause2(80, id)
+        if ScreenKind(Look(id)) != "scope"
+            return true
+    }
+    return false
+}
+
+; Walks to the line. If your plot is not lined up with it you end up against a wall, so
+; when the picture stops changing it slides along the wall: first left, then right.
+; The side that worked is used from the start on the next walks.
+WalkToLine(id) {
+    global walkSide
+    start := A_TickCount, side := walkSide, spots := 0, spotsAt := 0, still := 0, stuck := 0
+    Hold(side)
+    try {
+        loop {
+            shot := Look(id)
+            if ScreenKind(shot) != "home"
+                break
+            if A_TickCount - start > WalkMax
+                throw HuntStop("Did not reach the line. Stand where you land after a catch")
+            if A_TickCount - spotsAt >= 400 {
+                now := SpotColors(shot)
+                still := spots and Changed(spots, now) < 0.2 ? still + 1 : 0
+                spots := now, spotsAt := A_TickCount
+            }
+            if still >= 2 {
+                still := 0, spots := 0, stuck += 1
+                if side != "" and stuck = 1 {
+                    Say("Stuck, jumping")
+                    Send "{Space down}"
+                    Pause2(120, id)
+                    Send "{Space up}"
+                } else if side != "" and stuck = 2 {
+                    Say("Stuck, stepping away from the wall")
+                    Send "{" WalkKey " up}{w down}"
+                    Pause2(700, id)
+                    Send "{w up}{" WalkKey " down}"
+                } else {
+                    side := side = "a" ? "d" : "a", stuck := 0
+                    Say("Something is in the way. Going " (side = "a" ? "left" : "right") " to the line...")
+                    Hold(side)
+                }
+            }
+            Pause2(40, id)
+        }
+        walkSide := side
+    } finally
+        Send "{" WalkKey " up}{a up}{d up}{w up}{Space up}"
+
+    Hold(key) {
+        Send "{a up}{d up}{" WalkKey " down}" (key = "" ? "" : "{" key " down}")
+    }
+}
+
+; Colors of 475 spots spread over the picture, to see whether you are moving
+SpotColors(shot) {
+    list := []
+    loop 19 {
+        y := 90 + A_Index * 60
+        loop 25
+            list.Push(At(shot, 170 + A_Index * 80, y))
+    }
+    return list
+}
+
+; Which part of the spots has a clearly different color. Walking gives over 0.4, standing still under 0.15
+Changed(a, b) {
+    n := 0
+    for i, c in a {
+        d := b[i]
+        if Abs(((c >> 16) & 255) - ((d >> 16) & 255)) + Abs(((c >> 8) & 255) - ((d >> 8) & 255)) + Abs((c & 255) - (d & 255)) > 60
+            n += 1
+    }
+    return n / a.Length
+}
+
+WaitForScope(id, quick := false) {
+    start := A_TickCount
+    while ScreenKind(Look(id)) != "scope" {
+        if A_TickCount - start > 15000
+            throw HuntStop("The scope did not open (I see: " ScreenKind(Look(id)) ")")
+        Pause2(100, id)
+    }
+    if !quick
+        Pause2(500, id)
+}
+
+ZoomToMax(id) {
+    loop 6 {
+        shot := Look(id)
+        if ScreenKind(shot) = "scope" and AtMaxRange(shot)
+            return
+        Send "{w down}"
+        try {
+            loop 20 {
+                Click "WheelUp"
+                Pause2(60, id)
+            }
+        } finally
+            Send "{w up}"
+        Pause2(250, id)
+    }
+    ; The bar may be covered by something. By now the zoom is at its end anyway
+}
+
+; ---- moving the scope ----
+; Small equal steps, so mouse acceleration treats every move the same
+MoveMouseBy(cx, cy, id) {
+    global viewX, viewY
+    viewX += cx, viewY += cy
+    while cx != 0 or cy != 0 {
+        sx := Max(-8, Min(8, cx)), sy := Max(-8, Min(8, cy))
+        DllCall("mouse_event", "uint", 1, "int", sx, "int", sy, "uint", 0, "uptr", 0)
+        cx -= sx, cy -= sy
+        DllCall("Sleep", "uint", 3)
+    }
+    Check(id)
+}
+
+ViewTo(px, py, id) => MoveMouseBy(Round(px / pxPerCount) - viewX, Round(py / pxPerCount) - viewY, id)
+
+; Learns how far the picture moves for each step of the mouse
+Calibrate(id) {
+    global pxPerCount
+    Say("Measuring mouse speed...")
+    loop 3 {
+        counts := 24
+        loop 7 {
+            moved := MeasureMove(counts, id)
+            LogRun("Mouse test: " counts " steps moved " Round(moved) " pixels")
+            if moved >= 40 and moved <= 180 {
+                ; Half the distance must give about half the movement
+                half := MeasureMove(counts // 2, id) / (counts // 2)
+                if Abs(half - moved / counts) <= 0.3 * moved / counts {
+                    pxPerCount := moved / counts
+                    IniWrite Round(pxPerCount, 3), SettingsFile, "Scope", "PixelsPerStep"
+                    return
+                }
+            }
+            counts := Max(4, Min(200, moved < 40 ? counts * 2 : counts // 2))
+        }
+        Pause2(700, id)
+    }
+    ; Use what worked last time
+    pxPerCount := Number(IniRead(SettingsFile, "Scope", "PixelsPerStep", 0))
+    if !pxPerCount
+        throw HuntStop("Could not measure the mouse speed in the scope")
+    LogRun("Using the mouse speed from last time: " pxPerCount)
+}
+
+MeasureMove(counts, id) {
+    before := Profile(Look(id))
+    MoveMouseBy(counts, 0, id)
+    Pause2(150, id)
+    after := Profile(Look(id))
+    MoveMouseBy(-counts, 0, id)
+    Pause2(150, id)
+    return Abs(ProfileShift(before, after)) / after.s
+}
+
+; Brightness of the walls and trees in the upper half of the scope, in 6 bands of
+; columns. Animals walk lower down, so they don't disturb this. Red and green are kept apart.
+Profile(shot) {
+    s := shot.w / 2560, cx := shot.w // 2, cy := shot.h // 2
+    bands := []
+    loop 6 {
+        top := -350 + (A_Index - 1) * 26, red := [], green := []
+        loop 281 {
+            x := Round(cx + (A_Index - 141) * 3 * s), r := 0, g := 0
+            loop 5 {
+                c := NumGet(shot.bits, (Round(cy + (top + A_Index * 5) * s) * shot.w + x) * 4, "uint")
+                r += (c >> 16) & 255, g += (c >> 8) & 255
+            }
+            red.Push(r / 5), green.Push(g / 5)
+        }
+        bands.Push(red, green)
+    }
+    return { bands: bands, s: s }
+}
+
+; How many pixels the picture moved sideways between two profiles. A difference counts
+; for at most 40, so one thing that moved by itself cannot decide it.
+ProfileShift(a, b) {
+    best := 1e9, at := 0
+    loop 141 {
+        d := A_Index - 71, sum := 0, n := 0
+        for k, p in a.bands {
+            q := b.bands[k], i := Max(1, 1 - d), last := Min(281, 281 - d)
+            while i <= last {
+                ; the crosshair in the middle never moves, so leave it out
+                if Abs(i - 141) > 2 and Abs(i + d - 141) > 2
+                    sum += Min(40, Abs(p[i] - q[i + d])), n += 1
+                i += 3
+            }
+        }
+        if sum / n < best
+            best := sum / n, at := d
+    }
+    return at * 3 * a.s
+}
+
+; ---- finding and shooting ----
+; Sweeps the field and lists every ticked animal. The rarest are shot on sight. After each
+; sweep it goes for the best one seen in the last seconds, as older ones have walked off.
+; The longer it takes, the less picky it gets, so it never keeps passing up good ones.
+FindAndShoot(id) {
+    global seen := [], phase
+    steps := SweepWidth * 2 // SweepStep
+    loop MaxSweeps * SweepRows.Length {
+        sweep := A_Index
+        phase := ScanText()
+        Say(phase)
+        py := SweepRows[Mod(sweep - 1, SweepRows.Length) + 1]
+        ; start at the side where the view already is
+        side := viewX > 0 ? -1 : 1
+        loop steps + 1 {
+            ViewTo(side * (-SweepWidth + (A_Index - 1) * SweepStep), py, id)
+            if rank := LookAndShoot(id, Least(sweep))
+                return Max(0, rank)
+        }
+        loop 3 {
+            animal := NextBest(6000)
+            ; after the first sweep only a really good one is worth skipping the second for
+            if !animal or (sweep = 1 and animal.rank < TopRank() - 2)
+                break
+            animal.tried := true
+            phase := "Going for the " RankNames[animal.rank] (Guess(animal) ? " " Guess(animal).name : "")
+            Say(phase "`nSaw: " ListText(seen))
+            ax := animal.x, ay := animal.y
+            for off in [0, 90, -90, 180, -180, 270, -270] {
+                MoveMouseBy(ax + Round(off / pxPerCount) - viewX, ay - viewY, id)
+                if rank := LookAndShoot(id, Min(animal.rank, Least(sweep)))
+                    return Max(0, rank)
+            }
+        }
+        if Mod(sweep, SweepRows.Length) = 0
+            seen := []
+    }
+    throw HuntStop("Found nothing you ticked after " MaxSweeps " scans")
+}
+
+; The rarest you can get here: the best of your zone that is ticked
+TopRank() {
+    rank := zone ? Zones[zone].best : RankNames.Length
+    while rank > 1 and !rankBoxes[rank].Value
+        rank -= 1
+    return rank
+}
+
+; The lowest rarity to shoot on sight during this sweep
+Least(sweep) {
+    if sweep > 4
+        return 1
+    first := sightList.Value
+    if first = sightNames.Length
+        first := zone ? TopRank() - 1 : RankNames.Length + 1
+    if sweep <= 2
+        return first
+    return Max(1, Min(first, TopRank()) - 2)
+}
+
+; Returns the rarity it shot, 0 to keep looking, or -1 when the scope closed
+LookAndShoot(id, least) {
+    Pause2(SettleTime, id)
+    shot := Look(id)
+    if ScreenKind(shot) != "scope" {
+        if !InScope(id)
+            return -1
+        shot := Look(id)
+    }
+    label := FindLabel(shot)
+    if !label or !rankBoxes[label.rank].Value
+        return 0
+    ; The label only shows while the crosshair is on the animal, so this height works
+    s := shot.w / 2560
+    animal := Remember(label.rank, viewX + Round((label.x - shot.w / 2) / s / pxPerCount), viewY)
+    if animal.looks < 4
+        Recognize(shot, label, animal)
+    Say(phase "`nSaw: " ListText(seen))
+    if label.rank >= least
+        return Aim(id, label.rank) ? label.rank : 0
+    return 0
+}
+
+; Adds an animal to the list. The same rarity at nearly the same place is the same animal.
+Remember(rank, x, y) {
+    for a in seen
+        if a.rank = rank and Abs(a.x - x) * pxPerCount <= 90 and Abs(a.y - y) * pxPerCount <= 70 {
+            a.x := x, a.y := y, a.at := A_TickCount
+            return a
+        }
+    seen.Push({ rank: rank, x: x, y: y, at: A_TickCount, tried: false, looks: 0, votes: Map() })
+    return seen[seen.Length]
+}
+
+ScanText() => "Scanning all animals..." (zone ? " (" Zones[zone].name ")" : "")
+
+; The rarest animal not tried yet. Of the same rarity, the one that earns most,
+; and otherwise the one seen last, as it had the least time to walk
+NextBest(maxAge) {
+    best := 0
+    for a in seen {
+        if a.tried or A_TickCount - a.at > maxAge
+            continue
+        a.worth := Worth(a)
+        if !best or a.rank > best.rank or (a.rank = best.rank and (a.worth > best.worth or (a.worth = best.worth and a.at >= best.at)))
+            best := a
+    }
+    return best
+}
+
+; Like "1 Secret (T-Rex), 2 Mythic", rarest first
+ListText(list) {
+    text := ""
+    loop RankNames.Length {
+        rank := RankNames.Length + 1 - A_Index, n := 0, names := ""
+        for a in list
+            if a.rank = rank {
+                n += 1
+                if known := Guess(a)
+                    names .= (names = "" ? "" : ", ") known.name
+            }
+        if n
+            text .= (text = "" ? "" : ", ") n " " RankNames[rank] (names = "" ? "" : " (" names ")")
+    }
+    return text
+}
+
+; ---- zones and animals ----
+LoadAnimals(path) {
+    if !FileExist(path)
+        return
+    loop parse FileRead(path, "UTF-8"), "`n", "`r" {
+        p := StrSplit(A_LoopField, "`t")
+        if p.Length < 7
+            continue
+        if !Zones.Length or (Zones[Zones.Length].range < Integer(p[3]))
+            Zones.Push({ name: p[2], range: Integer(p[3]), best: 0 })
+        for i, z in Zones
+            if z.name = p[2]
+                place := i
+        if p[6] = "scope"
+            RealLooks[p[1]] := true
+        Zones[place].best := Max(Zones[place].best, Integer(p[4]))
+        colors := []
+        for v in StrSplit(p[7], ",")
+            colors.Push(v / 999)
+        Animals.Push({ name: p[1], zone: place, rank: Integer(p[4]), income: Number(p[5]), colors: colors })
+    }
+}
+
+; Your range tells which zone you are in. Keeps the last answer if it cannot be read
+FindZone(shot, useName := true) {
+    global zone, rangeNow
+    range := ReadRange(shot), rangeNow := Max(0, range)
+    if range < 0 {
+        SaveRangePart(shot)
+        if useName and name := ReadZoneName(shot)
+            zone := name, IniWrite(zone, SettingsFile, "Hunt", "LastZone")
+        else if !zone
+            zone := Min(Zones.Length, Integer(IniRead(SettingsFile, "Hunt", "LastZone", 0)))
+        LogRun("Could not read the range number. Zone: " (zone ? Zones[zone].name : "unknown"))
+        return
+    }
+    before := zone
+    for i, z in Zones
+        if range >= z.range
+            zone := i
+    if zone != before
+        IniWrite zone, SettingsFile, "Hunt", "LastZone"
+}
+
+; Reads the red number at the bottom left, like 26.5M. Returns -1 if that fails.
+; Tries hard black and white first, then soft grays, at a few sizes.
+ReadRange(shot) {
+    static units := Map("", 1, "K", 1e3, "M", 1e6, "B", 1e9, "T", 1e12, "QA", 1e15)
+    tried := ""
+    ; the last ones have more room around the letters, which helps with numbers like 475B
+    for way in [[RedHard, 1300, 52, [3, 2, 4, 5]], [RedHard, 1296, 62, [1]], [RedSoft, 1300, 52, [3, 2, 4, 5]], [RedSoft, 1296, 62, [2, 3, 4]], [RedHard, 1296, 62, [2, 3]]]
+        for size in way[4] {
+            text := ReadPart(shot, 76, way[2], 200, way[3], size, way[1])
+            tried .= text " "
+            ; behind the number may be a boost, like 15.2B (x1.12)
+            text := RegExReplace(StrReplace(StrReplace(StrUpper(text), "O", "0"), ",", "."), "[(\[{<]?X.*$|[(\[{].*$")
+            if RegExMatch(text, "(\d{1,3}(?:\.\d{1,2})?)(K|M|B|T|QA)$", &m)
+                return m[1] * units[m[2]]
+            ; only digits: fine for a short number, but if it is too wide the letter got lost
+            if RegExMatch(text, "^\d{1,3}$") and RangeWidth(shot) <= StrLen(text) * 23 + 4
+                return Integer(text)
+        }
+    LogRun("Range number looked like: " tried)
+    return -1
+}
+
+; How wide the red number is, in a 2560 wide picture. A digit is about 20, an M 27
+RangeWidth(shot) {
+    first := 0, last := 0
+    loop 200 {
+        x := 75 + A_Index
+        loop 12
+            if !RedHard(At(shot, x, 1302 + A_Index * 4)) {
+                first := first ? first : x, last := x
+                break
+            }
+    }
+    return first ? last - first + 1 : 0
+}
+
+; The boost behind the number is yellow, so that must not count as red
+RedHard(c) => ((c >> 16) & 255) >= 150 and ((c >> 16) & 255) - (c & 255) >= 60 and !IsYellow(c) ? 0 : 255
+RedSoft(c) => IsYellow(c) ? 255 : 255 - Max(0, Min(255, Round((((c >> 16) & 255) - (c & 255)) * 1.7)))
+IsYellow(c) => ((c >> 8) & 255) > ((c >> 16) & 255) * 0.62
+WhiteHard(c) => ((c >> 16) & 255) > 205 and ((c >> 8) & 255) > 205 and (c & 255) > 205 ? 0 : 255
+WhiteSoft(c) => 255 - Min((c >> 16) & 255, (c >> 8) & 255, c & 255)
+
+; Reads the text in a part of the picture. ink turns a color into a gray from 0 (letter) to 255
+ReadPart(shot, x, y, w, h, size, ink) {
+    static pad := 20
+    s := shot.w / 2560, x := Round(x * s), y := Round(y * shot.h / 1369), w := Round(w * s), h := Round(h * s)
+    iw := w * size + pad * 2, ih := h * size + pad * 2, img := Buffer(iw * ih, 255)
+    loop h {
+        row := A_Index - 1
+        loop w {
+            v := ink(Pixel(shot.bits, shot.w, shot.h, x + A_Index - 1, y + row))
+            if v > 250
+                continue
+            at := (A_Index - 1) * size + pad
+            loop size
+                DllCall("RtlFillMemory", "ptr", img.Ptr + (row * size + A_Index - 1 + pad) * iw + at, "uptr", size, "uchar", v)
+        }
+    }
+    text := ""
+    for word in ReadWords(img, iw, ih)
+        text .= word.text
+    return text
+}
+
+; The name of the zone shows at the top of the scope for a moment after zooming in
+ReadZoneName(shot) {
+    for ink in [WhiteSoft, WhiteHard]
+        for size in [3, 2] {
+            text := RegExReplace(StrUpper(ReadPart(shot, 1150, 262, 260, 40, size, ink)), "[^A-Z]")
+            if StrLen(text) < 3
+                continue
+            for i, z in Zones {
+                name := StrUpper(StrReplace(z.name, " "))
+                if InStr(text, name) or WordDistance(text, name) <= (StrLen(name) > 5 ? 2 : 1)
+                    return i
+            }
+        }
+    return 0
+}
+
+; Animals with this rarity in your zone and the one before it: the ones in view at max range
+; An index hunt stands at the start of another zone, so it sees that one and the one behind it
+Candidates(rank) {
+    list := [], last := zone, first := zone - 1
+    if pickIndex.Value and indexZone and indexNeed.Length
+        first := indexZone, last := Min(indexZone + 1, zone ? zone : 99)
+    if zone or last != zone
+        for a in Animals
+            if a.rank = rank and a.zone <= last and a.zone >= first
+                list.Push(a)
+    return list
+}
+
+; Compares the colors below the label with each animal it could be
+Recognize(shot, label, animal) {
+    list := Candidates(animal.rank)
+    if !list.Length
+        return
+    animal.looks += 1
+    views := [SceneColors(shot, label, 45, 80), SceneColors(shot, label, 70, 130)]
+    points := Map()
+    for a in list {
+        sum := 0
+        for v in views
+            for i, c in v
+                sum += c * a.colors[i]
+        points[a.name] := Max(points.Get(a.name, 0), sum / 2)
+    }
+    for name, p in points
+        animal.votes[name] := animal.votes.Get(name, 0) + p
+    EspAnimal(shot, label, animal)
+}
+
+; The animal it most likely is, or 0 when two are too close to call
+Guess(animal) {
+    first := 0, second := 0, name := ""
+    for n, p in animal.votes {
+        if p > first
+            second := first, first := p, name := n
+        else if p > second
+            second := p
+    }
+    if !animal.looks or first / animal.looks < 0.4 or (first - second) / animal.looks < 0.03
+        return 0
+    for a in Animals
+        if a.name = name
+            return a
+    return 0
+}
+
+; Income of the animal, or the middle of what it could be
+Worth(animal) {
+    if known := Guess(animal)
+        return known.income
+    sum := 0, n := 0
+    for a in Candidates(animal.rank)
+        sum += Ln(a.income), n += 1
+    return n ? Exp(sum / n) : 0
+}
+
+; How much of each color there is under the label, leaving out colors that are
+; just as common to the left and right of it, as those are the ground
+SceneColors(shot, label, half, high) {
+    s := shot.w / 2560, side := Map(), mid := Map(), points := [], ns := 0, nm := 0
+    y := 16
+    while y < 16 + high {
+        py := Round(label.y + y * s), x := -half - 150
+        while x <= half + 150 and py < shot.h {
+            c := Pixel(shot.bits, shot.w, shot.h, label.x + x * s, py), k := c & 0xF0F0F0
+            if Abs(x) <= half
+                points.Push([c, 1 - 0.6 * Abs(x) / half]), mid[k] := mid.Get(k, 0) + 1, nm += 1
+            else if Abs(x) >= half + 40
+                side[k] := side.Get(k, 0) + 1, ns += 1
+            x += 3
+        }
+        y += 3
+    }
+    bins := []
+    loop 39
+        bins.Push(0)
+    for p in points {
+        i := ColorBin(p[1])
+        if i {
+            k := p[1] & 0xF0F0F0
+            bins[i] += p[2] * Max(0, 1 - (side.Get(k, 0) / Max(1, ns)) / (mid[k] / nm))
+        }
+    }
+    return Soften(bins)
+}
+
+; 1-18 dark hues, 19-36 bright hues, 37-39 dark gray to white, 0 = black
+ColorBin(c) {
+    r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+    top := Max(r, g, b), d := top - Min(r, g, b)
+    if top < 56
+        return 0
+    if d < 0.24 * top
+        return top < 120 ? 37 : top < 195 ? 38 : 39
+    hue := top = r ? (g - b) / d : top = g ? (b - r) / d + 2 : (r - g) / d + 4
+    if hue < 0
+        hue += 6
+    return Mod(Floor(hue * 3), 18) + (top >= 150 ? 19 : 1)
+}
+
+; Spreads each color a little to its neighbours, so small light differences don't matter
+Soften(bins) {
+    out := []
+    loop 39
+        out.Push(0)
+    for i, v in bins {
+        if !v
+            continue
+        if i >= 37 {
+            for p in [[i, 0.7], [i - 1, 0.15], [i + 1, 0.15]]
+                if p[1] >= 37 and p[1] <= 39
+                    out[p[1]] += v * p[2]
+        } else {
+            row := i > 18 ? 18 : 0, hue := i - 1 - row
+            out[row + hue + 1] += v * 0.5
+            out[row + Mod(hue + 1, 18) + 1] += v * 0.2
+            out[row + Mod(hue + 17, 18) + 1] += v * 0.2
+            out[18 - row + hue + 1] += v * 0.1
+        }
+    }
+    sum := 0
+    for v in out
+        sum += v
+    for i, v in out
+        out[i] := sum ? Sqrt(v / sum) : 0
+    return out
+}
+
+; Notes what each scan found and what was shot, to check the choices later
+LogScan(rank) {
+    DirCreate A_ScriptDir "\shots"
+    FileAppend FormatTime(, "yyyy-MM-dd HH:mm:ss") "`tshot " RankNames[rank] "`tzone " (zone ? Zones[zone].name : "?") "`tsaw " ListText(seen) "`n", A_ScriptDir "\shots\scans.txt"
+}
+
+; Points at the animal and shoots. Animals keep walking, so it measures how fast this one
+; goes and aims at where it will be when the shot goes off.
+Aim(id, rank) {
+    global shotColors
+    static ClickDelay := 45, StepTime := 130
+    start := A_TickCount, speed := 0, lastAt := 0, lastX := 0, lastY := viewY, tries := 0, missed := 0
+    while A_TickCount - start < 2500 {
+        at := A_TickCount
+        shot := Look(id)
+        if ScreenKind(shot) != "scope"
+            return false
+        s := shot.w / 2560
+        label := FindLabel(shot)
+        if !label or label.rank != rank {
+            missed += 1
+            if missed > 5 or !lastAt
+                break
+            ; look where it should have walked to by now
+            if missed > 1 {
+                ahead := lastX + speed * (A_TickCount - lastAt + 60) + [0, 0, 40, -40, 0][missed]
+                MoveMouseBy(Round(ahead / pxPerCount) - viewX, lastY - viewY, id)
+            }
+            Pause2(40, id)
+            continue
+        }
+        missed := 0, tries += 1
+        dx := (label.x - shot.w / 2) / s
+        below := (shot.h / 2 - label.y) / s
+        ; position in the field, whatever way the scope points
+        x := viewX * pxPerCount + dx
+        if lastAt {
+            now := Max(-0.6, Min(0.6, (x - lastX) / Max(30, at - lastAt)))
+            speed := tries = 2 ? now : speed * 0.4 + now * 0.6
+        }
+        lastAt := at, lastX := x, lastY := viewY
+        ; where it is once the click arrives
+        off := dx + speed * (A_TickCount - at + ClickDelay)
+        fine := tries < 5 ? 24 : 40
+        EspAim(1280 + off, 684 - below + AimBelow, rank)
+        if tries >= 2 and Abs(off) <= fine and below >= 22 and below <= 110 {
+            Click "Down"
+            Sleep ClickHold
+            Click "Up"
+            EspShot()
+            shotColors := { rank: rank, colors: MeanColors(shot, label) }
+            LogRun("Fired at " Round(off) " pixels off, animal speed " Round(speed * 1000) ", after " (A_TickCount - start) " ms")
+            SaveShot(shot, rank)
+            return true
+        }
+        down := below >= 22 and below <= 110 ? 0 : AimBelow - below
+        MoveMouseBy(Round((dx + speed * (A_TickCount - at + StepTime)) / pxPerCount), Round(down / pxPerCount), id)
+        Pause2(40, id)
+    }
+    SaveLost(rank)
+    return false
+}
+
+; Keeps the last 10 pictures of animals that got away while aiming
+SaveLost(rank) {
+    static n := 0
+    n := Mod(n, 10) + 1
+    if !(hwnd := WinActive(Roblox)) or !(shot := Capture(hwnd))
+        return
+    DirCreate A_ScriptDir "\shots"
+    SaveJpeg(shot, A_ScriptDir "\shots\lost" Format("{:02}", n) ".jpg")
+    FileAppend FormatTime(, "yyyy-MM-dd HH:mm:ss") "`tlost the " RankNames[rank] " while aiming`tlost" Format("{:02}", n) ".jpg`n", A_ScriptDir "\shots\scans.txt"
+}
+
+; Keeps the last 30 aiming pictures, so misses can be looked at later
+SaveShot(shot, rank) {
+    dir := A_ScriptDir "\shots"
+    DirCreate dir
+    name := Format("shot{:02}.jpg", Mod(hunts, 30) + 1)
+    SaveJpeg(shot, dir "\" name)
+    FileAppend FormatTime(, "yyyy-MM-dd HH:mm:ss") "`t" name "`t" RankNames[rank] "`n", dir "\log.txt"
+}
+
+FinishCatch(id) {
+    global caught
+    start := A_TickCount, movie := false, homeSince := 0, clicked := -9999, asked := 0, lastRead := "", scopes := 0
+    loop {
+        shot := Look(id)
+        kind := ScreenKind(shot)
+        ; next to a dark cave the movie looks like the scope, so the zoom bar must be there too
+        scopes := kind = "scope" and !movie and ScopeZoom(shot) >= 0 ? scopes + 1 : 0
+        if scopes >= 3 and A_TickCount - start > 3000
+            return
+        if kind = "movie" {
+            movie := true
+            if HasContinue(shot) {
+                ; the name appears letter by letter, so it counts when it reads the same twice
+                asked := asked ? asked : A_TickCount
+                if pickIndex.Value and caught = "" and A_TickCount - asked < 3500 {
+                    now := ReadCatchName(shot)
+                    if now != "" and now = lastRead
+                        caught := now
+                    lastRead := now
+                    Pause2(200, id)
+                    continue
+                }
+                ; the text stays for a moment after the click. A second click would land at
+                ; home and could open the shooting range, so wait before trying again.
+                ; This spot is up in the sky there
+                if A_TickCount - clicked > 3000 {
+                    ClickAt(shot, 860, 150)
+                    clicked := A_TickCount
+                }
+            }
+        }
+        if kind = "home" and (movie or A_TickCount - start > 8000) {
+            if !homeSince
+                homeSince := A_TickCount
+            if A_TickCount - homeSince > AfterCatch
+                return
+        } else
+            homeSince := 0
+        if A_TickCount - start > 60000
+            throw HuntStop("The catch did not finish")
+        Pause2(120, id)
+    }
+}
+
+; ---- reading the rarity labels ----
+; Finds the outlined letters above the crosshair and reads them with Windows'
+; own text recognition. Returns the best rarity label: rank, x, y, text. Or 0.
+FindLabel(shot) {
+    s := shot.w / 2560
+    x0 := Round(shot.w / 2 - 230 * s), y0 := Round(shot.h / 2 - 190 * s)
+    best := 0
+    for line in LetterLines(shot, x0, y0, Round(460 * s), Round(230 * s), s) {
+        rank := 0
+        for size in [2, 3] {
+            text := ReadLine(line, shot.w // 2 - x0, size)
+            rank := RarityOf(text)
+            if rank
+                break
+        }
+        ; A misread word must also have the right width, or RANGE from the max range sign passes for RARE
+        if rank and !InStr(RankNames[rank], text) and KnownWidths.Has(rank) and Abs((line.x1 - line.x0) / s - KnownWidths[rank]) > 8
+            rank := 0
+        if !rank {
+            ; a guess by width must at least be something that lives here
+            rank := RankByWidth(line, s)
+            if rank and zone and !Candidates(rank).Length
+                rank := 0
+        } else if StrUpper(text) = StrUpper(RankNames[rank])
+            KnownWidths[rank] := (line.x1 - line.x0) / s
+        if rank and (!best or rank > best.rank)
+            best := { rank: rank, x: x0 + (line.x0 + line.x1) / 2, y: y0 + (line.y0 + line.y1) / 2, text: text, w: line.x1 - line.x0, h: line.y1 - line.y0 }
+    }
+    if best
+        Esp("label", 500, [["box", (best.x - best.w / 2) / s - 7, (best.y - best.h / 2) / s - 7, best.w / s + 14, best.h / s + 14, "", RankColors[best.rank][1]]], true)
+    return best
+}
+
+; Every letter is closed in by its black outline, so it is a separate shape.
+; Keeps shapes with the height of label letters and joins neighbours into lines.
+LetterLines(shot, x0, y0, w, h, s) {
+    runs := [], parent := [], prev := []
+    y := 0
+    while y < h {
+        p := shot.bits + ((y0 + y) * shot.w + x0) * 4
+        row := [], start := -1, x := 0
+        while x < w {
+            c := NumGet(p, "uint")
+            if ((c >> 16) & 255) < 100 and ((c >> 8) & 255) < 85 and (c & 255) < 120 {
+                if start >= 0
+                    row.Push([start, x - 1, y, 0]), start := -1
+            } else if start < 0
+                start := x
+            p += 4, x += 1
+        }
+        if start >= 0
+            row.Push([start, w - 1, y, 0])
+        ; connect with the runs of the row above
+        k := 1
+        for r in row {
+            runs.Push(r), parent.Push(runs.Length), r[4] := runs.Length
+            while k <= prev.Length and prev[k][2] < r[1]
+                k += 1
+            j := k
+            while j <= prev.Length and prev[j][1] <= r[2] {
+                a := Root(parent, prev[j][4]), b := Root(parent, r[4])
+                if a != b
+                    parent[b] := a
+                j += 1
+            }
+        }
+        prev := row
+        y += 1
+    }
+    shapes := Map()
+    for i, r in runs {
+        top := Root(parent, i)
+        if !shapes.Has(top)
+            shapes[top] := { x0: r[1], x1: r[2], y0: r[3], y1: r[3], runs: [] }
+        q := shapes[top]
+        q.x0 := Min(q.x0, r[1]), q.x1 := Max(q.x1, r[2]), q.y1 := r[3]
+        q.runs.Push(r)
+    }
+    ; sorted from left to right
+    order := "", letters := Map()
+    for i, q in shapes {
+        high := q.y1 - q.y0 + 1, wide := q.x1 - q.x0 + 1
+        if high >= 14 * s and high <= 29 * s and wide >= 2 * s and wide <= 34 * s
+            letters[i] := q, order .= q.x0 "." i "`n"
+    }
+    lines := []
+    loop parse Sort(RTrim(order, "`n"), "N"), "`n" {
+        if A_LoopField = ""
+            continue
+        q := letters[Integer(StrSplit(A_LoopField, ".")[2])]
+        home := 0
+        for line in lines
+            if Abs(line.y0 - q.y0) <= 4 * s and Abs(line.y1 - q.y1) <= 4 * s and q.x0 - line.x1 <= 13 * s and q.x0 > line.x0 {
+                home := line
+                break
+            }
+        if !home
+            lines.Push({ x0: q.x0, x1: q.x1, y0: q.y0, y1: q.y1, n: 1, runs: q.runs.Clone() })
+        else {
+            home.x1 := Max(home.x1, q.x1), home.n += 1
+            home.y0 := Min(home.y0, q.y0), home.y1 := Max(home.y1, q.y1)
+            home.runs.Push(q.runs*)
+        }
+    }
+    good := []
+    for line in lines
+        if line.n >= 3 and line.n <= 14 and line.x1 - line.x0 >= 45 * s and line.x1 - line.x0 <= 240 * s
+            good.Push(line)
+    return good
+}
+
+Root(parent, i) {
+    while parent[i] != i
+        parent[i] := parent[parent[i]], i := parent[i]
+    return i
+}
+
+; Draws one line of letters larger, black on white, and reads it.
+; crossX is where the vertical line of the crosshair cuts through.
+ReadLine(line, crossX, size) {
+    pad := 30
+    w := (line.x1 - line.x0 + 1) * size + pad * 2, h := (line.y1 - line.y0 + 1) * size + pad * 2
+    img := Buffer(w * h, 255)
+    for r in line.runs {
+        from := r[1], to := r[2]
+        if Abs(from - crossX) <= 4 and from > line.x0
+            from -= 3
+        loop size {
+            at := ((r[3] - line.y0) * size + A_Index - 1 + pad) * w + (from - line.x0) * size + pad
+            DllCall("RtlFillMemory", "ptr", img.Ptr + at, "uptr", (to - from + 1) * size, "uchar", 0)
+        }
+    }
+    text := ""
+    for word in ReadWords(img, w, h)
+        text .= word.text
+    return text
+}
+
+; The crosshair can make a label unreadable, but each word always has the same width
+RankByWidth(line, s) {
+    wide := (line.x1 - line.x0) / s
+    found := 0
+    for rank, known in KnownWidths {
+        if line.n < StrLen(RankNames[rank]) - 1 or line.n > StrLen(RankNames[rank]) + 2
+            continue
+        ; Mythic and Secret are nearly as wide, so a width that fits two words says nothing
+        if Abs(wide - known) <= 5 {
+            if found
+                return 0
+            found := rank
+        }
+    }
+    return found and Abs(wide - KnownWidths[found]) <= 1.5 ? found : 0
+}
+
+; Which rarity a word is, allowing a few misread letters. 0 = none
+RarityOf(text) {
+    word := RegExReplace(StrUpper(StrReplace(StrReplace(text, "0", "O"), "1", "I")), "[^A-Z]")
+    if StrLen(word) < 3
+        return 0
+    ; part of a word, like CRET when the first letters are lost against something dark
+    if StrLen(word) >= 4 {
+        part := 0
+        for rank, name in RankNames
+            if InStr(StrUpper(name), word) and (!part or StrLen(name) < StrLen(RankNames[part]))
+                part := rank
+        if part
+            return part
+    }
+    best := 0, bestOff := 99
+    for rank, name in RankNames {
+        off := WordDistance(word, StrUpper(name))
+        if off < bestOff
+            bestOff := off, best := rank
+    }
+    return bestOff <= (StrLen(RankNames[best]) >= 6 ? 2 : 1) ? best : 0
+}
+
+WordDistance(a, b) {
+    row := []
+    loop StrLen(b) + 1
+        row.Push(A_Index - 1)
+    loop parse a {
+        i := A_Index, ch := A_LoopField, diag := row[1], row[1] := i
+        loop parse b {
+            keep := row[A_Index + 1]
+            row[A_Index + 1] := Min(keep + 1, row[A_Index] + 1, diag + (ch = A_LoopField ? 0 : 1))
+            diag := keep
+        }
+    }
+    return row[StrLen(b) + 1]
+}
+
+; Runs Windows text recognition on an 8-bit gray picture. Returns words with their boxes.
+ReadWords(gray, w, h) {
+    static engine := 0, bitmaps := 0, buffers := 0
+    if !engine {
+        factory := WinRt("Windows.Media.Ocr.OcrEngine", "{5BFFA85A-3384-3540-9940-699120D428A8}")
+        ComCall(10, factory, "ptr*", &engine := 0)
+        ObjRelease(factory)
+        if !engine
+            throw Error("Windows text recognition is not available. Add an English language pack in Windows Settings.")
+        bitmaps := WinRt("Windows.Graphics.Imaging.SoftwareBitmap", "{DF0385DB-672F-4A9D-806E-C2442F343E86}")
+        buffers := WinRt("Windows.Security.Cryptography.CryptographicBuffer", "{320B7E22-3CB0-4CDF-8663-1D28910065EB}")
+    }
+    words := []
+    ComCall(9, buffers, "uint", w * h, "ptr", gray, "ptr*", &data := 0)
+    ComCall(9, bitmaps, "ptr", data, "int", 62, "int", w, "int", h, "ptr*", &bitmap := 0)
+    ComCall(6, engine, "ptr", bitmap, "ptr*", &task := 0)
+    info := ComObjQuery(task, "{00000036-0000-0000-C000-000000000046}")
+    end := A_TickCount + 2000
+    loop {
+        ComCall(7, info, "int*", &done := 0)
+        if done or A_TickCount > end
+            break
+        DllCall("Sleep", "uint", 2)
+    }
+    if done = 1 {
+        ComCall(8, task, "ptr*", &result := 0)
+        ComCall(6, result, "ptr*", &lines := 0)
+        ComCall(7, lines, "uint*", &lineCount := 0)
+        loop lineCount {
+            ComCall(6, lines, "uint", A_Index - 1, "ptr*", &line := 0)
+            ComCall(6, line, "ptr*", &list := 0)
+            ComCall(7, list, "uint*", &wordCount := 0)
+            loop wordCount {
+                ComCall(6, list, "uint", A_Index - 1, "ptr*", &item := 0)
+                box := Buffer(16, 0)
+                ComCall(6, item, "ptr", box)
+                ComCall(7, item, "ptr*", &str := 0)
+                text := StrGet(DllCall("combase\WindowsGetStringRawBuffer", "ptr", str, "ptr", 0, "ptr"), "UTF-16")
+                DllCall("combase\WindowsDeleteString", "ptr", str)
+                words.Push({ text: text, x: NumGet(box, 0, "float"), y: NumGet(box, 4, "float"), w: NumGet(box, 8, "float"), h: NumGet(box, 12, "float") })
+                ObjRelease(item)
+            }
+            ObjRelease(list), ObjRelease(line)
+        }
+        ObjRelease(lines), ObjRelease(result)
+    }
+    info := 0
+    ObjRelease(task), ObjRelease(bitmap), ObjRelease(data)
+    return words
+}
+
+WinRt(name, iid) {
+    static ready := DllCall("combase\RoInitialize", "uint", 0, "uint")
+    id := Buffer(16)
+    DllCall("ole32\CLSIDFromString", "wstr", iid, "ptr", id)
+    DllCall("combase\WindowsCreateString", "wstr", name, "uint", StrLen(name), "ptr*", &str := 0)
+    hr := DllCall("combase\RoGetActivationFactory", "ptr", str, "ptr", id, "ptr*", &factory := 0, "uint")
+    DllCall("combase\WindowsDeleteString", "ptr", str)
+    if hr
+        throw Error(Format("Could not open {} (0x{:08X})", name, hr))
+    return factory
+}
+
+ReleaseKeys() {
+    for key in ["w", "a", "s", "d", "Space"]
+        if GetKeyState(key) and !GetKeyState(key, "P")
+            Send "{" key " up}"
+    if GetKeyState("RButton") and !GetKeyState("RButton", "P")
+        Click "Right Up"
+    ReleaseButton()
+}
+
+; ---------- LOG OVERLAY ----------
+; A gray box in the bottom right corner of Roblox with the latest messages. Clicks go
+; through it, and Windows leaves it out of screen captures, so the macro never sees it.
+AddLog(text) {
+    static clicksLine := "^x2 clicked"
+    parts := StrSplit(text, "`n", , 2), head := parts[1], extra := parts.Length > 1 ? parts[2] : ""
+    if head = ""
+        return
+    ; What it saw is only shown while scanning
+    if InStr(head, "Scanning") != 1
+        extra := ""
+    last := logLines.Length ? logLines[logLines.Length] : 0
+    if last and (last.head = head or (last.head ~= clicksLine and head ~= clicksLine)) {
+        if last.head = head and last.extra = extra
+            return
+        last.head := head, last.extra := extra, last.changed := A_TickCount
+    } else
+        logLines.Push({ time: FormatTime(, "HH:mm:ss"), head: head, extra: extra, changed: A_TickCount, sent: "", sentAt: 0, alert: false })
+    if logLines.Length > 50
+        logLines.RemoveAt(1)
+    DrawLog()
+}
+
+; Keeps the box in the corner of Roblox. Hides it when nothing is running or Roblox is not in front
+PlaceLog() {
+    global logSpot, logGui, logText
+    hwnd := logBox.Value and state = "running" ? WinActive(Roblox) : 0
+    if !hwnd {
+        if logSpot != "" and logGui
+            logGui.Hide()
+        logSpot := ""
+        return
+    }
+    try WinGetClientPos &x, &y, &w, &h, hwnd
+    catch
+        return
+    if w < 200 or h < 200 or logSpot = x "," y "," w "," h
+        return
+    logSpot := x "," y "," w "," h
+    if logGui
+        logGui.Destroy()
+    ; WS_EX_TRANSPARENT and WS_EX_NOACTIVATE: clicks go through and it never takes the focus
+    logGui := Gui("+AlwaysOnTop +ToolWindow -Caption -DPIScale +E0x20 +E0x08000000", "Snipe log")
+    logGui.BackColor := "303030", logGui.MarginX := 0, logGui.MarginY := 0
+    bw := Round(w * 0.26), bh := Round(h * 0.185), size := Max(11, Round(h * 0.0125))
+    logGui.SetFont("cWhite bold q5 s" Round(size * 72 / A_ScreenDPI, 1), "Consolas")
+    logText := logGui.AddText("x10 y8 w" bw - 20 " h" bh - 16 " -Wrap")
+    logText.chars := Floor((bw - 20) / (size * 0.56)), logText.rows := Floor((bh - 16) / (size * 1.2))
+    WinSetTransparent 190, logGui
+    ; WDA_EXCLUDEFROMCAPTURE. Without it the box would cover things the macro looks at
+    if !DllCall("SetWindowDisplayAffinity", "ptr", logGui.Hwnd, "uint", 0x11) {
+        logGui.Destroy(), logGui := 0, logText := 0, logBox.Value := 0
+        status.Text := "This Windows version cannot show the log on Roblox"
+        return
+    }
+    DrawLog()
+    logGui.Show("NA x" x + w - bw - 12 " y" y + h - bh - 12 " w" bw " h" bh)
+}
+
+DrawLog() {
+    if !logText
+        return
+    rows := []
+    for line in logLines {
+        for row in WrapText("[" line.time "] " line.head, logText.chars)
+            rows.Push(row)
+        if line.extra != ""
+            for row in WrapText(line.extra, logText.chars - 11)
+                rows.Push("           " row)
+    }
+    text := "", first := Max(1, rows.Length - logText.rows + 1)
+    loop rows.Length - first + 1
+        text .= (A_Index = 1 ? "" : "`n") rows[first + A_Index - 1]
+    ; a single & would become an underline
+    text := StrReplace(text, "&", "&&")
+    if logText.Text != text
+        logText.Text := text
+}
+
+WrapText(text, width) {
+    rows := [], row := ""
+    loop parse text, " " {
+        if row != "" and StrLen(row) + 1 + StrLen(A_LoopField) > width
+            rows.Push(row), row := A_LoopField
+        else
+            row .= (A_Index = 1 ? "" : " ") A_LoopField
+    }
+    rows.Push(row)
+    return rows
+}
+
+; ---------- ADVANCED MODE ----------
+; Draws what the macro finds, aims at and clicks on top of Roblox. It only draws: the macro never
+; uses any of it, clicks go through it, and Windows leaves it out of screen captures.
+
+; Remembers what to draw for some time. A new list takes the place of the old one of that kind.
+; Places are in a 2560 x 1369 picture: ["box", x, y, w, h, text, color], ["ring", x, y, radius, 0, text, color]
+; or ["line", x, y, x2, y2, text, color]. inField = stays on its place in the field when the scope moves
+Esp(kind, ms, list, inField := false) {
+    if advBox.Value and state = "running"
+        espList[kind] := { list: list, until: A_TickCount + ms, inField: inField, vx: viewX, vy: viewY }
+}
+
+EspClick(x, y) => Esp("click", 900, [["ring", x, y, 34, 0, "Click", 0xFF4D4D], ["ring", x, y, 6, 0, "", 0xFF4D4D]])
+
+EspShot() => Esp("click", 900, [["ring", 1280, 684, 46, 0, "Shot", 0xFF4D4D]])
+
+Sees(kind) {
+    global nowSees, espList
+    ; another screen, so what was on the last one is gone. The click stays, as it often caused this
+    if kind != nowSees
+        nowSees := kind, espList := espList.Has("click") ? Map("click", espList["click"]) : Map()
+    return kind
+}
+
+EspLine(line) {
+    if line
+        Esp("line", 500, [["line", (line.x + line.from * line.ux) * 20 + 10, (line.y + line.from * line.uy) * 20 + 10
+            , (line.x + line.to * line.ux) * 20 + 10, (line.y + line.to * line.uy) * 20 + 10, "Shooting line", 0xFFD23F]])
+    return line
+}
+
+EspPanel(panel) {
+    Esp("window", 700, [["box", panel.x, panel.y, 694, 1085, "My Animals", 0x4DD2FF]])
+    return panel
+}
+
+; The animal under the label and which one it most looks like
+EspAnimal(shot, label, animal) {
+    top := 0, name := ""
+    for n, p in animal.votes
+        if p > top
+            top := p, name := n
+    s := shot.w / 2560
+    Esp("animal", 500, [["animal", label.x / s - 75, label.y / s + 16, 150, 130, RankNames[animal.rank] ": " (name = "" ? "?" : name " " Round(Min(1, top / animal.looks) * 100) "%"), RankColors[animal.rank][1]]], true)
+}
+
+EspAim(x, y, rank, thing := 0) {
+    list := [["ring", x, y, 16, 0, "Aiming here", 0xFF4D4D], ["line", 1280, 684, x, y, "", 0xFF4D4D]]
+    if thing
+        list.Push(["box", thing.x - thing.w / 2, thing.top, thing.w, thing.h, "", RankColors[rank][1]])
+    Esp("aim", 400, list, true)
+}
+
+; Everything to draw right now, in pixels of the window
+EspItems(w, h) {
+    items := [], kx := w / 2560, ky := h / 1369, now := A_TickCount, old := []
+    for kind, group in espList {
+        if now > group.until {
+            old.Push(kind)
+            continue
+        }
+        mx := group.inField ? (group.vx - viewX) * pxPerCount : 0, my := group.inField ? (group.vy - viewY) * pxPerCount : 0
+        for m in group.list
+            Add(m, mx, my)
+    }
+    for kind in old
+        espList.Delete(kind)
+    ; animals it saw a moment ago and still remembers
+    if nowSees = "scope" and pxPerCount
+        for a in seen
+            if now - a.at > 500 and now - a.at < 5000
+                Add(["box", 1205, 620, 150, 130, "Saw " RankNames[a.rank] (Guess(a) ? ": " Guess(a).name : ""), RankColors[a.rank][1]], (a.x - viewX) * pxPerCount, (a.y - viewY) * pxPerCount)
+    if pickRange.Value
+        for z in NoClickZones
+            Add(["box", z[1] * 2560, z[2] * 1369, (z[3] - z[1]) * 2560, (z[4] - z[2]) * 1369, "Never clicks here", 0xFF4D4D], 0, 0)
+    keys := ""
+    for key in ["w", "a", "s", "d", "Space"]
+        if GetKeyState(key)
+            keys .= (keys = "" ? "" : " + ") StrUpper(key)
+    static places := Map("scope", "in the scope", "home", "home", "movie", "catch movie", "dark", "dark screen")
+    text := pickRange.Value ? "Looking for x2" : "Sees: " places.Get(nowSees, "nothing yet")
+    if nowSees = "scope" and !pickRange.Value and (at := pickIndex.Value and indexZone ? indexZone : zone)
+        text .= "  |  " Zones[at].name
+    items.Push(["text", w // 2, Round(8 * ky), 0, 0, text (keys = "" ? "" : "  |  Keys: " keys), 0xFFFFFF])
+    return items
+
+    Add(m, mx, my) {
+        x := Round((m[2] + mx) * kx), y := Round((m[3] + my) * ky)
+        if m[1] = "ring"
+            a := Round(m[4] * kx), b := 0
+        else if m[1] = "line"
+            a := Round((m[4] + mx) * kx), b := Round((m[5] + my) * ky)
+        else
+            a := Round(m[4] * kx), b := Round(m[5] * ky)
+        ; moved out of the window
+        if m[1] != "line" and (x > w or y > h or x + a < 0 or y + Max(a, b) < 0)
+            return
+        items.Push([m[1], x, y, a, b, m[6], m[7]])
+    }
+}
+
+DrawEsp() {
+    global espGui, espSpot
+    static dc := 0, bmp := 0, font := 0, last := "", was := 0, key := 0x030201
+    Critical
+    hwnd := advBox.Value and state = "running" ? WinActive(Roblox) : 0
+    if !hwnd {
+        if espGui
+            espGui.Destroy(), espGui := 0
+        espSpot := "", last := "", espList.Clear()
+        return
+    }
+    try WinGetClientPos &x, &y, &w, &h, hwnd
+    catch
+        return
+    if w < 200 or h < 200
+        return
+    if espSpot != x "," y "," w "," h {
+        if espGui
+            espGui.Destroy()
+        espSpot := x "," y "," w "," h, last := "", was := 0
+        ; see-through except for what is drawn. Clicks go through and it never takes the focus
+        espGui := Gui("+AlwaysOnTop +ToolWindow -Caption -DPIScale +E0x20 +E0x08000000", "Snipe overlay")
+        espGui.BackColor := "010203"
+        WinSetTransColor "010203", espGui
+        ; without this the macro would see its own boxes
+        if !DllCall("SetWindowDisplayAffinity", "ptr", espGui.Hwnd, "uint", 0x11) {
+            espGui.Destroy(), espGui := 0, espSpot := "", advBox.Value := 0
+            status.Text := "This Windows version cannot show Advanced mode"
+            return
+        }
+        espGui.Show("NA x" x " y" y " w" w " h" h)
+        screen := DllCall("GetDC", "ptr", 0, "ptr")
+        if !dc
+            dc := DllCall("CreateCompatibleDC", "ptr", screen, "ptr")
+        new := DllCall("CreateCompatibleBitmap", "ptr", screen, "int", w, "int", h, "ptr")
+        DllCall("ReleaseDC", "ptr", 0, "ptr", screen)
+        DllCall("SelectObject", "ptr", dc, "ptr", new)
+        if bmp
+            DllCall("DeleteObject", "ptr", bmp)
+        bmp := new
+        ; no smooth edges, as those would mix with the see-through color
+        newFont := DllCall("CreateFont", "int", -Max(12, Round(h * 0.0135)), "int", 0, "int", 0, "int", 0, "int", 700, "uint", 0, "uint", 0, "uint", 0, "uint", 0, "uint", 0, "uint", 0, "uint", 3, "uint", 0, "str", "Segoe UI", "ptr")
+        DllCall("SelectObject", "ptr", dc, "ptr", newFont)
+        if font
+            DllCall("DeleteObject", "ptr", font)
+        font := newFont
+        Clear(0, 0, w, h)
+        was := [0, 0, w, h]
+    }
+    items := EspItems(w, h), all := ""
+    for m in items
+        for v in m
+            all .= v ","
+    if all = last
+        return
+    last := all
+    if was
+        Clear(was*)
+    area := [w, h, 0, 0], thick := Max(2, Round(h / 450))
+    DllCall("SelectObject", "ptr", dc, "ptr", DllCall("GetStockObject", "int", 5, "ptr"))    ; boxes are not filled
+    for m in items
+        DrawItem(m)
+    ; only the part that changed goes to the screen
+    x0 := Max(0, was ? Min(was[1], area[1]) : area[1]), y0 := Max(0, was ? Min(was[2], area[2]) : area[2])
+    x1 := Min(w, was ? Max(was[3], area[3]) : area[3]), y1 := Min(h, was ? Max(was[4], area[4]) : area[4])
+    was := area
+    if x1 <= x0 or y1 <= y0
+        return
+    to := DllCall("GetDC", "ptr", espGui.Hwnd, "ptr")
+    DllCall("BitBlt", "ptr", to, "int", x0, "int", y0, "int", x1 - x0, "int", y1 - y0, "ptr", dc, "int", x0, "int", y0, "uint", 0xCC0020)
+    DllCall("ReleaseDC", "ptr", espGui.Hwnd, "ptr", to)
+
+    Bgr(c) => (c & 255) << 16 | c & 0xFF00 | c >> 16
+
+    Clear(l, t, r, b) {
+        rect := Buffer(16), NumPut("int", l, "int", t, "int", r, "int", b, rect)
+        brush := DllCall("CreateSolidBrush", "uint", key, "ptr")
+        DllCall("FillRect", "ptr", dc, "ptr", rect, "ptr", brush), DllCall("DeleteObject", "ptr", brush)
+    }
+
+    Grow(l, t, r, b) {
+        area[1] := Min(area[1], l), area[2] := Min(area[2], t), area[3] := Max(area[3], r), area[4] := Max(area[4], b)
+    }
+
+    DrawItem(m) {
+        px := m[2], py := m[3], a := m[4], b := m[5], tx := px, ty := py
+        if m[1] != "text" {
+            pen := DllCall("CreatePen", "int", 0, "int", thick, "uint", Bgr(m[7]), "ptr"), before := DllCall("SelectObject", "ptr", dc, "ptr", pen, "ptr")
+            if m[1] = "box" or m[1] = "animal" {
+                DllCall("Rectangle", "ptr", dc, "int", px, "int", py, "int", px + a, "int", py + b)
+                Grow(px - thick, py - thick, px + a + thick, py + b + thick)
+            } else if m[1] = "ring" {
+                DllCall("Ellipse", "ptr", dc, "int", px - a, "int", py - a, "int", px + a, "int", py + a)
+                Grow(px - a - thick, py - a - thick, px + a + thick, py + a + thick), tx := px - a, ty := py - a
+            } else {
+                DllCall("MoveToEx", "ptr", dc, "int", px, "int", py, "ptr", 0), DllCall("LineTo", "ptr", dc, "int", a, "int", b)
+                Grow(Min(px, a) - thick, Min(py, b) - thick, Max(px, a) + thick, Max(py, b) + thick)
+            }
+            DllCall("SelectObject", "ptr", dc, "ptr", before), DllCall("DeleteObject", "ptr", pen)
+        }
+        if m[6] = ""
+            return
+        text := " " m[6] " ", size := Buffer(8)
+        DllCall("GetTextExtentPoint32", "ptr", dc, "str", text, "int", StrLen(text), "ptr", size)
+        tw := NumGet(size, 0, "int"), th := NumGet(size, 4, "int")
+        if m[1] = "text"
+            tx -= tw // 2
+        else if m[1] = "animal"    ; under it, as the label of the game is above it
+            ty += b + thick
+        else
+            ty -= th + thick
+        tx := Max(0, Min(w - tw, tx)), ty := Max(0, Min(h - th, ty))
+        DllCall("SetBkColor", "ptr", dc, "uint", 0x1C1817), DllCall("SetTextColor", "ptr", dc, "uint", Bgr(m[7]))
+        DllCall("TextOut", "ptr", dc, "int", tx, "int", ty, "str", text, "int", StrLen(text))
+        Grow(tx, ty, tx + tw, ty + th)
+    }
+}
+
+; ---------- EQUIP BEST ----------
+; Opens My Animals with the paw button, clicks EQUIP BEST and closes it with the red
+; arrow. There are SELL buttons in that window, so every click is checked first.
+; Before selling it clicks twice, in case the game missed the first click.
+EquipBest(id, twice := false) {
+    Say("Equipping the best animals...")
+    panel := 0
+    loop 3 {
+        shot := Look(id)
+        if ScreenKind(shot) != "home"
+            return false
+        if panel := WaitForPanel(id, 200)
+            break
+        if !PawButton(shot) {
+            Pause2(500, id)
+            continue
+        }
+        ClickAt(shot, 2504, 721)
+        if panel := WaitForPanel(id, 2500)
+            break
+    }
+    if !panel {
+        Say("Could not open My Animals")
+        return false
+    }
+    done := false
+    loop 5 {
+        shot := Look(id)
+        if (panel := FindPanel(shot)) and EquipButton(shot, panel) {
+            ClickAt(shot, panel.x + 347, panel.y + 1022)
+            Pause2(900, id)
+            if twice {
+                twice := false
+                continue
+            }
+            done := true
+            break
+        }
+        Pause2(250, id)
+    }
+    if !done
+        Say("Could not see the EQUIP BEST button")
+    loop 4 {
+        shot := Look(id)
+        if !(panel := FindPanel(shot))
+            break
+        if ArrowButton(shot, panel)
+            ClickAt(shot, panel.x - 60, panel.y + 550)
+        Pause2(800, id)
+    }
+    if done
+        Say("Best animals equipped")
+    return done
+}
+
+; Never walk away while My Animals is still open
+CloseAnimals(id) {
+    loop 4 {
+        shot := Look(id)
+        if ScreenKind(shot) != "home" or !(panel := FindPanel(shot))
+            return
+        if ArrowButton(shot, panel)
+            ClickAt(shot, panel.x - 60, panel.y + 550)
+        Pause2(800, id)
+    }
+}
+
+; Waits until the window has stopped sliding. Returns its place or 0
+WaitForPanel(id, ms) {
+    start := A_TickCount, last := 0
+    loop {
+        now := FindPanel(Look(id))
+        if now and last and Abs(now.x - last.x) < 3 and Abs(now.y - last.y) < 3
+            return now
+        last := now
+        if A_TickCount - start > ms and !now
+            return 0
+        if A_TickCount - start > ms + 1500
+            return 0
+        Pause2(100, id)
+    }
+}
+
+; The orange button with the blue paw
+PawButton(shot) {
+    blue := 0, orange := 0
+    loop 9 {
+        y := 690 + A_Index * 6
+        loop 9 {
+            c := At(shot, 2474 + A_Index * 6, y), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+            if b > 200 and r < 110 and g > 90
+                blue += 1
+            else if r > 200 and g > 100 and g < 240 and b < 110
+                orange += 1
+        }
+    }
+    if blue >= 18 and orange >= 8
+        Esp("paw", 700, [["box", 2464, 681, 80, 80, "My Animals", 0x47E557]])
+    return blue >= 18 and orange >= 8
+}
+
+; The left top corner of the yellow "My Animals" bar, in a 2560 x 1369 picture. Or 0
+; The player list can cover the right side of the bar, so it tries a few places
+FindPanel(shot) {
+    static usual := 0
+    for x in [2400, 2200, 1882]
+        if panel := PanelAt(shot, x)
+            return EspPanel(usual := panel)
+    ; covered completely: is the green button there, where it was before?
+    if usual and EquipButton(shot, usual)
+        return EspPanel(usual)
+    return 0
+}
+
+PanelAt(shot, x) {
+    ; the bar goes from yellow at the top to orange at the bottom, over about 125 pixels
+    y := 20, top := 0
+    while y < 420 {
+        if IsBar(At(shot, x, y)) {
+            n := 0
+            while IsBar(At(shot, x, y + n)) and n < 200
+                n += 2
+            if n >= 95 and n <= 150 {
+                top := y
+                break
+            }
+            y += n
+        }
+        y += 2
+    }
+    if !top
+        return 0
+    ; to the left along two rows under the title, until the black border
+    left := 0
+    for down in [104, 112] {
+        misses := 0, px := x, edge := x
+        while px > 1500 and misses < 5 {
+            if IsBar(At(shot, px, top + down))
+                edge := px, misses := 0
+            else
+                misses += 1
+            px -= 1
+        }
+        left := Max(left, edge)
+    }
+    if left < 1600 or left > 2050
+        return 0
+    return { x: left - 5, y: top - 6 }
+}
+
+IsBar(c) => ((c >> 16) & 255) > 225 and ((c >> 8) & 255) > 155 and ((c >> 8) & 255) < 245 and (c & 255) < 120
+
+; Is the green button with EQUIP BEST really where it should be?
+EquipButton(shot, panel) {
+    for dx in [60, 600]
+        for dy in [990, 1022, 1055] {
+            c := At(shot, panel.x + dx, panel.y + dy)
+            if ((c >> 8) & 255) < 220 or ((c >> 16) & 255) > 190 or (c & 255) > 130
+                return false
+        }
+    for size in [1, 2] {
+        text := RegExReplace(StrUpper(ReadPart(shot, panel.x + 110, panel.y + 980, 470, 85, size, WhiteHard)), "[^A-Z]")
+        if WordDistance(text, "EQUIPBEST") <= 2 {
+            Esp("button", 700, [["box", panel.x + 50, panel.y + 975, 595, 95, "Equip best button", 0x47E557]])
+            return true
+        }
+    }
+    return false
+}
+
+; Is the red arrow really there? It is square, the SELL buttons are twice as wide
+ArrowButton(shot, panel) {
+    x := panel.x - 60, y := panel.y + 550, red := 0
+    for p in [[-34, -30], [34, -30], [-34, 30], [34, 30], [-38, 0], [-20, -34], [20, 36]]
+        if IsRed(At(shot, x + p[1], y + p[2]))
+            red += 1
+    wide := IsRed(At(shot, x - 75, y)) or IsRed(At(shot, x + 75, y))
+    return red >= 6 and !wide
+}
+
+IsRed(c) => ((c >> 16) & 255) > 225 and ((c >> 8) & 255) < 165 and Abs(((c >> 8) & 255) - (c & 255)) < 25
+
+; ---------- SELL ----------
+; Walks to the sell stand, clicks SELL ALL and SURE?, and closes the window.
+; Only called right after the best animals were equipped.
+SellAnimals(id) {
+    Say("Walking to the sell stand...")
+    if !WalkToSell(id) {
+        if ScreenKind(shot := Look(id)) = "home" {
+            Say("Could not open the sell window")
+            DirCreate A_ScriptDir "\shots"
+            SaveJpeg(shot, A_ScriptDir "\shots\sell.jpg")
+        }
+        return false
+    }
+    sold := false, clicked := false, missed := 0
+    loop 14 {
+        shot := Look(id)
+        if !(win := FindSellWindow(shot)) {
+            ; one bad look does not mean that the window is gone
+            if (missed += 1) >= 5
+                break
+            Pause2(150, id)
+            continue
+        }
+        missed := 0
+        button := SellButton(shot, win)
+        if button = "empty" {
+            sold := true
+            Say(clicked ? "Sold all animals in the backpack" : "The backpack is empty, nothing to sell")
+            break
+        }
+        if button = "sure" or (button = "sell" and SaysSellAll(shot, win)) {
+            clicked := clicked or button = "sure"
+            ClickAt(shot, win.x + 816 * win.k, win.y + 240 * win.k)
+            start := A_TickCount
+            loop {
+                Pause2(80, id)
+                shot := Look(id), now := FindSellWindow(shot)
+            } until !now or !(SellButton(shot, now) = button) or A_TickCount - start > 2000
+        }
+        Pause2(150, id)
+    }
+    if !sold {
+        Say("Could not sell the animals")
+        DirCreate A_ScriptDir "\shots"
+        SaveJpeg(shot, A_ScriptDir "\shots\sell.jpg")
+    }
+    loop 4 {
+        shot := Look(id)
+        if !(win := FindSellWindow(shot))
+            break
+        ClickAt(shot, win.x + 1028 * win.k, win.y + 64 * win.k)
+        Pause2(700, id)
+    }
+    LeaveStand(id)
+    return sold
+}
+
+; The roof of the stand blocks the camera while you are next to it, so nothing can be seen
+; from above. Walks away from the stand until the orange line is in the picture again
+LeaveStand(id) {
+    start := A_TickCount, clear := 0
+    HoldKeys(KeysToward(standAway[1], standAway[2]))
+    try {
+        loop {
+            Pause2(60, id)
+            shot := Look(id)
+            if ScreenKind(shot) != "home"
+                return
+            clear := FindLine(shot) ? clear + 1 : 0
+        } until (clear >= 2 and A_TickCount - start > 500) or A_TickCount - start > 1800
+    } finally
+        HoldKeys("")
+    if !clear
+        LogRun("Still cannot see the line after leaving the stand")
+}
+
+; Walks to the dashed box in front of the sell stand until the window opens
+WalkToSell(id) {
+    global standAway
+    ; where to look when the window stays closed, in cells next to the box. Also steps out and in again
+    static around := [[0, 0], [2.5, 0], [-2.5, 0], [0, -2.5], [0, 2], [0, -8], [0, 0], [5, -1], [-5, -1], [8, -1]]
+    if WaitForSellWindow(id, 0)
+        return true
+    line := LookDown(id)
+    if !IsObject(line)
+        return false
+    start := A_TickCount, lost := 0, best := 1e9, bestAt := start, detour := 0, try_ := 1, length := 0
+    try {
+        loop {
+            shot := Look(id)
+            if FindSellWindow(shot) {
+                HoldKeys("")
+                if WaitForSellWindow(id, 1000)
+                    return true
+                continue
+            }
+            if ScreenKind(shot) != "home" or A_TickCount - start > 35000
+                return false
+            if AtRange(shot) {
+                HoldKeys("")
+                LeaveRange(id)
+                continue
+            }
+            if !(line := FindLine(shot)) {
+                if (lost += 1) > 12
+                    return false
+                Pause2(60, id)
+                continue
+            }
+            lost := 0
+            goal := SellSpot(shot, line, &length), standAway := goal.away
+            ; everything is smaller when the camera is further away. The line is 50 cells long at the usual distance
+            zoomed := Min(1, length / 50)
+            dx := goal.x + around[try_][1] * zoomed - 64, dy := goal.y + around[try_][2] * zoomed - 33.5, away := Sqrt(dx * dx + dy * dy)
+            if away < Max(0.8, 1.4 * zoomed) {
+                HoldKeys("")
+                if WaitForSellWindow(id, 900)
+                    return true
+                if (try_ += 1) > around.Length
+                    return false
+                best := 1e9, bestAt := A_TickCount
+                continue
+            }
+            if away < best - 0.7
+                best := away, bestAt := A_TickCount
+            if A_TickCount - bestAt > 900 {
+                ; something is in the way: jump, then try around it on either side
+                detour += 1
+                Say(detour = 1 ? "Stuck, jumping" : "Stuck, going around")
+                Send "{Space down}"
+                if detour > 1
+                    HoldKeys(KeysToward(dx, dy, Mod(detour, 2) ? 2 : 6))
+                Pause2(detour = 1 ? 150 : 500 + 200 * Min(4, detour), id)
+                Send "{Space up}"
+                best := 1e9, bestAt := A_TickCount
+                continue
+            }
+            HoldKeys(KeysToward(dx, dy))
+            Pause2(30, id)
+        }
+    } finally {
+        HoldKeys("")
+        Send "{Space up}"
+    }
+}
+
+; The keys that walk this way on the screen. turn = eighths of a circle to the right of it
+KeysToward(x, y, turn := 0) {
+    static keysFor := [["d"], ["d", "s"], ["s"], ["s", "a"], ["a"], ["a", "w"], ["w"], ["w", "d"]]
+    return keysFor[Mod(Direction8(x, y) - 1 + turn, 8) + 1]
+}
+
+; 1 = right, 2 = right and down, 3 = down, and so on around
+Direction8(x, y) => Mod(Round(DllCall("msvcrt\atan2", "double", y, "double", x, "cdecl double") / 0.7853981634) + 8, 8) + 1
+
+; Holds these walking keys and lets go of the others
+HoldKeys(keys) {
+    static held := ""
+    names := ""
+    if keys
+        for k in keys
+            names .= k
+    loop parse "wasd"
+        if InStr(held, A_LoopField) and !InStr(names, A_LoopField)
+            Send "{" A_LoopField " up}"
+    loop parse names
+        if !InStr(held, A_LoopField)
+            Send "{" A_LoopField " down}"
+    held := names
+}
+
+; Where the dashed box of the sell stand is, in cells. Seen from the plots the stand is always
+; past the left end of the line, so that end and the length of the line give the place.
+; length keeps the longest length seen, as part of the line leaves the picture on the way.
+SellSpot(shot, line, &length) {
+    ends := TraceLine(shot, line), a := ends[1], b := ends[2]
+    long := Max(1, Sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2)), length := Max(length, long)
+    ux := (b.x - a.x) / long, uy := (b.y - a.y) / long
+    ; from the line to your side of it
+    nx := uy, ny := -ux
+    if (64 - a.x) * nx + (33.5 - a.y) * ny < 0
+        nx := -nx, ny := -ny
+    ; along the line to the stand
+    sx := -ny, sy := nx
+    near := (b.x - a.x) * sx + (b.y - a.y) * sy > 0 ? b : a
+    Esp("goal", 500, [["ring", (near.x + (sx * SellAlong + nx * SellAside) * length) * 20, (near.y + (sy * SellAlong + ny * SellAside) * length) * 20, 40, 0, "Sell stand", 0x47E557]])
+    return { x: near.x + (sx * SellAlong + nx * SellAside) * length, y: near.y + (sy * SellAlong + ny * SellAside) * length, end: near, away: [nx, ny] }
+}
+
+; Follows the orange line from its middle to both ends
+TraceLine(shot, line) {
+    cell := shot.w / 128, rows := shot.h / cell, ends := []
+    for way in [-1, 1] {
+        x := line.x + 0.5, y := line.y + 0.5, end := { x: x, y: y }, gap := 0
+        loop 300 {
+            x += way * line.ux * 0.5, y += way * line.uy * 0.5
+            if x < 0.5 or x > 127.5 or y < 0.5 or y > rows - 0.5
+                break
+            n := 0, sum := 0
+            loop 13 {
+                off := (A_Index - 7) * 0.5
+                if IsLine(Pixel(shot.bits, shot.w, shot.h, (x - line.uy * off) * cell, (y + line.ux * off) * cell))
+                    n += 1, sum += off
+            }
+            if n >= 4 {
+                move := Max(-0.2, Min(0.2, sum / n))
+                x -= line.uy * move, y += line.ux * move, end := { x: x, y: y }, gap := 0
+            } else if (gap += 0.5) > 5
+                break
+        }
+        ends.Push(end)
+    }
+    return ends
+}
+
+IsLine(c) => ((c >> 16) & 255) > 210 and ((c >> 16) & 255) - ((c >> 8) & 255) >= 8 and ((c >> 16) & 255) - (c & 255) > 80 and ((c >> 8) & 255) > 110
+
+; Waits until the sell window is open and stands still. Returns its place or 0
+WaitForSellWindow(id, ms) {
+    start := A_TickCount, last := 0
+    loop {
+        now := FindSellWindow(Look(id))
+        if now and last and Abs(now.x - last.x) < 3 and Abs(now.y - last.y) < 3 and Abs(now.k - last.k) < 0.01
+            return now
+        last := now
+        if A_TickCount - start > ms + (now ? 1500 : 0)
+            return 0
+        Pause2(80, id)
+    }
+}
+
+; The red "Sell Animals" bar: its left top corner in a 2560 x 1369 picture and its size. Or 0
+; The window is always in the middle of the screen, so the bar is measured from its middle outward
+; to the black border. Pink animals right next to the window must not count as part of it.
+FindSellWindow(shot) {
+    y := 40
+    while y < 900 {
+        if IsSellBar(At(shot, 1290, y)) {
+            top := SellBarEnd(shot, 1290, y, 0, -1), bottom := SellBarEnd(shot, 1290, y, 0, 1)
+            if bottom - top >= 70 and bottom - top <= 190 and win := SellWindowAt(shot, top, bottom) {
+                Esp("window", 700, [["box", win.x, win.y, 2560 - win.x * 2, 128 * win.k, "Sell window", 0x4DD2FF]])
+                return win
+            }
+            y := Max(y, bottom)
+        }
+        y += 12
+    }
+    return 0
+}
+
+SellWindowAt(shot, top, bottom) {
+    ; along a row under the title
+    y := bottom - 5, left := SellBarEnd(shot, 1290, y, -1, 0)
+    ; the shadow of the orange X is in the way on the right, so start next to where the end should be
+    right := SellBarEnd(shot, 2550 - left, y, 1, 0)
+    if Abs(right + left - 2560) > 8
+        return 0
+    if right - left < 700 or right - left > 1500
+        return 0
+    k := (right - left) / 1096
+    ; the orange X must be there too
+    orange := 0
+    for p in [[-38, 0], [38, 0], [-34, -24], [34, -24], [0, -38], [0, 38]] {
+        c := At(shot, left + (1028 + p[1]) * k, top + (64 + p[2]) * k)
+        if ((c >> 16) & 255) > 200 and ((c >> 8) & 255) > 50 and (c & 255) < 75
+            orange += 1
+    }
+    ; and the black edge right under the bar
+    black := 0
+    loop 8 {
+        x := left + A_Index * 120 * k
+        loop 8
+            if Brightest(At(shot, x, top + (121 + A_Index) * k)) < 60 {
+                black += 1
+                break
+            }
+    }
+    return orange >= 4 and black >= 7 ? { x: left, y: top, k: k } : 0
+}
+
+IsSellBar(c) => ((c >> 16) & 255) > 195 and ((c >> 8) & 255) > 45 and ((c >> 8) & 255) < 165 and Abs(((c >> 8) & 255) - (c & 255)) < 32 and ((c >> 16) & 255) - ((c >> 8) & 255) > 85
+
+; How far the bar goes this way. The dots on it make gaps of a few pixels, the black border is wider
+SellBarEnd(shot, x, y, dx, dy) {
+    edge := dx ? x : y, misses := 0
+    while misses < 4 and x > 300 and x < 2300 and y > 20 and y < 1100 {
+        x += dx, y += dy
+        if IsSellBar(At(shot, x, y))
+            edge := dx ? x : y, misses := 0
+        else
+            misses += 1
+    }
+    return edge
+}
+
+; What the big button says, going by its color: "sell" (green), "sure" (yellow), "empty" (gray) or ""
+SellButton(shot, win) {
+    green := 0, yellow := 0, gray := 0
+    for dx in [609, 1024]
+        for dy in [205, 240, 275] {
+            c := At(shot, win.x + dx * win.k, win.y + dy * win.k), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+            if g > 215 and g - r > 45 and b < 150
+                green += 1
+            else if r > 225 and g > 120 and b < 90
+                yellow += 1
+            else if Abs(r - g) < 22 and Abs(g - b) < 26 and r > 90 and r < 215
+                gray += 1
+        }
+    says := green >= 5 ? "sell" : yellow >= 5 ? "sure" : gray >= 5 ? "empty" : ""
+    if says != ""
+        Esp("button", 700, [["box", win.x + 596 * win.k, win.y + 192 * win.k, 440 * win.k, 96 * win.k, "Button: " says, 0x47E557]])
+    return says
+}
+
+SaysSellAll(shot, win) {
+    for size in [1, 2] {
+        text := RegExReplace(StrUpper(ReadPart(shot, win.x + 625 * win.k, win.y + 195 * win.k, 385 * win.k, 90 * win.k, size, WhiteHard)), "[^A-Z]")
+        if InStr(text, "SELL") or WordDistance(SubStr(text, 1, 7), "SELLALL") <= 2
+            return true
+    }
+    return false
+}
+
+; Saves the exact picture of a number that could not be read, to find out why
+SaveRangePart(shot) {
+    w := Round(300 * shot.w / 2560), h := Round(100 * shot.w / 2560)
+    data := Buffer(54 + w * h * 4, 0)
+    NumPut("ushort", 0x4D42, "uint", data.Size, "uint", 0, "uint", 54, data)
+    NumPut("uint", 40, "int", w, "int", -h, "ushort", 1, "ushort", 32, data, 14)
+    loop h
+        DllCall("RtlMoveMemory", "ptr", data.Ptr + 54 + (A_Index - 1) * w * 4, "ptr", shot.bits + (shot.h - h + A_Index - 1) * shot.w * 4, "uptr", w * 4)
+    DirCreate A_ScriptDir "\shots"
+    try {
+        f := FileOpen(A_ScriptDir "\shots\range.bmp", "w")
+        f.RawWrite(data), f.Close()
+    }
+}
+
+; ---------- INDEX HUNT ----------
+; Places in the index window are measured from the left top corner of its blue bar, at size 1.
+; The list shows one zone below the other, always 490 apart: a card with its name, two rows
+; of four animals, and a bar that shows how many you have.
+
+; Opens the index, claims finished rewards and picks the first zone that is not finished
+ReadIndex(id) {
+    global indexZone, indexNeed, indexCheck, indexShots
+    Say("Reading your animal index...")
+    if !(win := OpenIndex(id))
+        throw HuntStop("Could not open the animal index")
+    if !indexDone.Count
+        SkipClaimed(id, win)
+    goal := 1, last := 0, target := 0, need := [], unknown := "", misses := 0
+    loop {
+        ; finished zones stay finished, so later on it goes straight past them
+        while indexDone.Has(goal)
+            goal += 1
+        if goal > Zones.Length
+            break
+        if !(top := IndexGoTo(id, win, goal)) {
+            LogRun("Index: could not find " Zones[goal].name)
+            unknown .= (unknown = "" ? "" : ", ") Zones[goal].name, goal += 1
+            if (misses += 1) >= 3
+                break
+            continue
+        }
+        misses := 0, last := goal, row := IndexRow(Look(id), win, top, goal)
+        LogRun("Index: " Zones[goal].name " " row.have "/" row.all (row.need.Length ? ", missing " JoinNames(row.need) : ""))
+        if row.need.Length {
+            target := goal, need := row.need
+            break
+        }
+        indexDone[goal] := true
+        ClaimReward(id, win, top, goal)
+    }
+    if !target and (last or indexDone.Count) and name := IndexNewZone(id, win)
+        unknown .= (unknown = "" ? "" : ", ") name
+    CloseIndex(id)
+    if !target {
+        if !last and !indexDone.Count
+            throw HuntStop("Could not read the animal index")
+        throw HuntEnd("Your index is finished" (unknown = "" ? "" : ", except what I don't know yet: " unknown))
+    }
+    indexZone := target, indexNeed := need, indexCheck := false, indexShots := 0
+    ShowIndex()
+    Say("Index: " Zones[target].name ", still missing " JoinNames(need))
+}
+
+; Zones claimed in an earlier run don't need another look. But if the zone it sees first should be
+; finished and is not, this is another account, so then it forgets them
+SkipClaimed(id, win) {
+    for name in StrSplit(IniRead(SettingsFile, "Index", "Claimed", ""), "|")
+        for i, z in Zones
+            if z.name = name
+                indexDone[i] := true
+    if !indexDone.Count
+        return
+    top := IndexTop(id, win), here := ZoneByName(IndexTitle(lastShot, win, top))
+    if here and indexDone.Has(here) and top >= 246 and top <= 385 and IndexBarFill(lastShot, win, top) < 67 {
+        LogRun("Index: " Zones[here].name " is not finished on this account, so checking every zone")
+        indexDone.Clear(), IniWrite("", SettingsFile, "Index", "Claimed")
+    }
+}
+
+; Scrolls straight to a zone. The names in the list tell where it is now, so it knows how far to
+; go and which way. Returns where the zone starts, or 0 if it cannot get there
+IndexGoTo(id, win, goal) {
+    static pitch := 490, wheel := 100    ; one step of the mouse wheel, corrected while scrolling
+    before := 0, steps := 0, still := 0, down := true, stood := -1
+    loop 16 {
+        top := IndexTop(id, win), here := ZoneByName(IndexTitle(lastShot, win, top))
+        ; the name of the upper zone may be under the edge. Then use the one below it
+        if !here and top < 260 and here := ZoneByName(IndexTitle(lastShot, win, top + pitch))
+            top += pitch
+        if here = goal and top >= 246 and top <= 385
+            return top
+        place := here ? here * pitch - top : 0
+        if here and before and steps {
+            moved := Abs(place - before)
+            still := moved < 4 ? still + 1 : 0
+            if steps >= 3 and moved / steps > 60 and moved / steps < 170
+                wheel := moved / steps
+            ; at the end of the list
+            if still >= 2
+                return here = goal and top >= 200 and top <= 440 ? top : 0
+        }
+        before := place
+        if here {
+            far := (goal - here) * pitch + top - 316
+            down := far > 0, steps := Max(1, Round(Abs(far) / wheel))
+        } else {
+            ; a zone it does not know: one zone further, or back when the list ends here
+            down := top = stood ? !down : down, steps := Round(pitch / wheel)
+        }
+        stood := here ? -1 : top
+        IndexScroll(id, win, down, steps)
+    }
+    return 0
+}
+
+; The name of a zone after the last known one, or ""
+IndexNewZone(id, win) {
+    if !IndexGoTo(id, win, Zones.Length)
+        return ""
+    IndexScroll(id, win, true, 4)
+    top := IndexTop(id, win)
+    for y in [top, top + 490] {
+        text := IndexTitle(lastShot, win, y)
+        if StrLen(text) >= 4 and !ZoneByName(text)
+            return text
+    }
+    return ""
+}
+
+JoinNames(list) {
+    text := ""
+    for name in list
+        text .= (text = "" ? "" : ", ") name
+    return text
+}
+
+ShowIndex() {
+    if indexZone
+        indexInfo.Text := Zones[indexZone].name ": " (indexNeed.Length ? indexNeed.Length " missing`n" JoinNames(indexNeed) : "finished")
+}
+
+; Crosses off what was just caught. Looks in the index again when the name could not be read,
+; when nothing is missing any more, and now and then to be sure
+IndexCaught() {
+    global indexCheck
+    for i, name in indexNeed
+        if name = caught {
+            indexNeed.RemoveAt(i)
+            Say("New in your index: " name (indexNeed.Length ? "`nStill missing: " JoinNames(indexNeed) : "`n" Zones[indexZone].name " is finished"))
+            ShowIndex()
+            break
+        }
+    LogRun("Caught: " (caught = "" ? "could not read the name" : caught))
+    LearnColors()
+    if caught = "" or !indexNeed.Length or indexShots >= 8
+        indexCheck := true
+}
+
+; The colors under a label, as one list like in animals.txt
+MeanColors(shot, label) {
+    a := SceneColors(shot, label, 45, 80), b := SceneColors(shot, label, 70, 130), sum := 0
+    for i, v in a
+        a[i] += b[i], sum += a[i] ** 2
+    for i, v in a
+        a[i] := sum ? v / Sqrt(sum) : 0
+    return a
+}
+
+; After a catch it knows for sure what it shot, so it remembers how that animal really looks in the
+; scope. Then it doesn't take the next one for another animal
+LearnColors() {
+    global shotColors
+    shown := shotColors, shotColors := 0
+    if !shown or caught = ""
+        return
+    best := 0, count := 0, known := 0
+    for a in Animals
+        if a.name = caught {
+            known := a, count += 1, sum := 0
+            for i, v in shown.colors
+                sum += v * a.colors[i]
+            best := Max(best, sum)
+        }
+    ; not when it looks the same already, or when it was hidden behind a tree
+    if !known or known.rank != shown.rank or best > 0.96 or best < 0.47 or count >= 8
+        return
+    RealLooks[known.name] := true
+    Animals.Push({ name: known.name, zone: known.zone, rank: known.rank, income: known.income, colors: shown.colors })
+    text := ""
+    for v in shown.colors
+        text .= (text = "" ? "" : ",") Round(v * 999)
+    try FileAppend known.name "`t" Zones[known.zone].name "`t" Zones[known.zone].range "`t" known.rank "`t" known.income "`tscope`t" text "`n", A_ScriptDir "\learned.txt", "UTF-8-RAW"
+    LogRun("Learned how a " known.name " looks")
+}
+
+; The big name at the end of a catch, or "". Special ones have a word in front, like SILVER MOOSE,
+; and letters that shine from white to gray, so it also reads the black outlines
+ReadCatchName(shot) {
+    for ink in [WhiteHard, WhiteSoft, DarkInk]
+        for size in [1, 2]
+            if name := NameAtEnd(RegExReplace(StrUpper(ReadPart(shot, 780, 225, 1000, 90, size, ink)), "[^A-Z]"))
+                return name
+    return ""
+}
+
+; The longest animal name these letters end with, allowing a misread letter in longer names
+NameAtEnd(text) {
+    best := "", most := 0
+    for a in Animals {
+        name := RegExReplace(StrUpper(a.name), "[^A-Z]"), long := StrLen(name)
+        if StrLen(text) < long - 1
+            continue
+        d := WordDistance(SubStr(text, -long), name)
+        if d <= (long > 7 ? 2 : long > 4 ? 1 : 0) and long - 3 * d > most
+            most := long - 3 * d, best := a.name
+    }
+    return best
+}
+
+; ---- the index window ----
+OpenIndex(id) {
+    loop 4 {
+        if win := WaitForIndex(id, A_Index = 1 ? 0 : 200)
+            return win
+        shot := Look(id)
+        if ScreenKind(shot) != "home"
+            return 0
+        if !IndexButton(shot) {
+            Pause2(500, id)
+            continue
+        }
+        ClickAt(shot, 66, 735)
+        if win := WaitForIndex(id, 2500)
+            return win
+    }
+    return 0
+}
+
+CloseIndex(id) {
+    loop 5 {
+        shot := Look(id)
+        if !(win := FindIndex(shot))
+            return true
+        ClickAt(shot, win.x + 1454 * win.k, win.y + 64 * win.k)
+        start := A_TickCount
+        loop
+            Pause2(60, id)
+        until !FindIndex(Look(id)) or A_TickCount - start > 900
+        Pause2(150, id)
+    }
+    return false
+}
+
+; Waits until the window has stopped moving. Returns its place or 0
+WaitForIndex(id, ms) {
+    start := A_TickCount, last := 0
+    loop {
+        now := FindIndex(Look(id))
+        if now and last and Abs(now.x - last.x) < 3 and Abs(now.y - last.y) < 3 and Abs(now.k - last.k) < 0.01
+            return now
+        last := now
+        if A_TickCount - start > ms + (now ? 1500 : 0)
+            return 0
+        Pause2(80, id)
+    }
+}
+
+; The blue book on the left side of the screen
+IndexButton(shot) {
+    blue := 0
+    loop 8 {
+        y := 700 + A_Index * 7
+        loop 9 {
+            c := At(shot, 20 + A_Index * 9, y)
+            if (c & 255) > 170 and ((c >> 16) & 255) < 120 and (c & 255) - ((c >> 16) & 255) > 90
+                blue += 1
+        }
+    }
+    if blue >= 25
+        Esp("indexButton", 700, [["box", 24, 694, 84, 84, "Index", 0x47E557]])
+    return blue >= 25
+}
+
+IsIndexBar(c) => (c & 255) > 200 and ((c >> 16) & 255) > 30 and ((c >> 16) & 255) < 118 and ((c >> 8) & 255) > 115 and ((c >> 8) & 255) < 200 and (c & 255) - ((c >> 8) & 255) > 45
+
+; How far the blue bar goes this way. The black border is wider than the gaps in the pattern
+IndexBarEnd(shot, x, y, dx, dy) {
+    edge := dx ? x : y, misses := 0
+    while misses < 6 and x > 100 and x < 2460 and y > 10 and y < 900 {
+        x += dx, y += dy
+        if IsIndexBar(At(shot, x, y))
+            edge := dx ? x : y, misses := 0
+        else
+            misses += 1
+    }
+    return edge
+}
+
+; The blue "Animal Index" bar: its left top corner in a 2560 x 1369 picture and its size. Or 0
+FindIndex(shot) {
+    y := 40
+    while y < 700 {
+        if IsIndexBar(At(shot, 1240, y)) {
+            top := IndexBarEnd(shot, 1240, y, 0, -1), bottom := IndexBarEnd(shot, 1240, y, 0, 1)
+            if bottom - top >= 80 and bottom - top <= 180 and win := IndexAt(shot, top, bottom) {
+                Esp("window", 700, [["box", win.x, win.y, 1505 * win.k, 900 * win.k, "Animal Index", 0x4DD2FF]])
+                return win
+            }
+            y := Max(y, bottom)
+        }
+        y += 12
+    }
+    return 0
+}
+
+IndexAt(shot, top, bottom) {
+    ; the orange X is in the way on the right, except along the upper edge
+    left := IndexBarEnd(shot, 1240, bottom - 8, -1, 0), right := IndexBarEnd(shot, 1240, top + 6, 1, 0)
+    if right - left < 900 or right - left > 2100
+        return 0
+    k := (bottom - top + 1) / 122
+    if Abs((right - left) / 1505 - k) > 0.05 * k
+        return 0
+    k := (right - left) / 1505, orange := 0
+    for p in [[-42, 0], [42, 0], [-38, -28], [38, -28], [0, -40], [0, 40]] {
+        c := At(shot, left + (1454 + p[1]) * k, top + (64 + p[2]) * k)
+        if ((c >> 16) & 255) > 200 and ((c >> 8) & 255) > 25 and (c & 255) < 110
+            orange += 1
+    }
+    return orange >= 4 ? { x: left, y: top, k: k } : 0
+}
+
+; A color in the window, at places measured from its corner
+InIndex(shot, win, x, y) => At(shot, win.x + x * win.k, win.y + y * win.k)
+
+IndexScroll(id, win, down, steps) {
+    ; the mouse must be over the list
+    if shot := lastShot {
+        DllCall("SetCursorPos", "int", Round(shot.x + (win.x + 660 * win.k) * shot.w / 2560), "int", Round(shot.y + (win.y + 530 * win.k) * shot.h / 1369))
+        DllCall("mouse_event", "uint", 1, "int", 1, "int", 0, "uint", 0, "uptr", 0)
+        DllCall("mouse_event", "uint", 1, "int", -1, "int", 0, "uint", 0, "uptr", 0)
+        Pause2(30, id)
+    }
+    loop steps {
+        Click down ? "WheelDown" : "WheelUp"
+        Pause2(25, id)
+    }
+    Pause2(60, id)
+}
+
+; Where a zone starts in the list, from 160 up to 650, once the list stands still
+IndexTop(id, win) {
+    start := A_TickCount, last := -999
+    loop {
+        now := IndexPhase(Look(id), win)
+        if now >= 0 and Abs(now - last) < 3
+            return now
+        last := now
+        if A_TickCount - start > 4000
+            throw HuntStop(FindIndex(Look(id)) ? "Could not read the list in the index" : "The index closed by itself")
+        Pause2(70, id)
+    }
+}
+
+; Everything repeats every 490, so it looks for the place where all the dark gaps between the
+; boxes fit. That works for every zone, also with black boxes and black animals. -1 if nothing fits
+IndexPhase(shot, win) {
+    static first := 262, last := 806
+    dark := []
+    y := first
+    while y <= last {
+        n := 0
+        for x in [289, 482, 675, 868] {
+            for dx in [14, 164] {
+                c := InIndex(shot, win, x + dx, y)
+                if Brightest(c) < 62
+                    n += 1
+            }
+        }
+        dark.Push(n / 8), y += 2
+    }
+    best := -1, at := -1
+    loop 245 {
+        phase := (A_Index - 1) * 2, gap := 0, gaps := 0, box := 0, boxes := 0
+        for i, d in dark {
+            p := Mod(first + (i - 1) * 2 - phase + 980, 490)
+            if (p > 190 and p < 202) or (p > 394 and p < 406) or (p > 466 and p < 487)
+                gap += d, gaps += 1
+            else if (p > 2 and p < 186) or (p > 206 and p < 390)
+                box += d, boxes += 1
+        }
+        if gaps < 5
+            continue
+        score := gap / gaps - box / boxes
+        if score > best
+            best := score, at := phase
+    }
+    if best < 0.35
+        return -1
+    return at < 160 ? at + 490 : at
+}
+
+; The letters of the zone name on the card
+IndexTitle(shot, win, top) {
+    ; sometimes one size gives nothing at all, so it has a few ways to try
+    found := ""
+    for way in [[1, 22, 58, WhiteHard], [2, 22, 58, WhiteHard], [1, 14, 74, WhiteHard], [2, 14, 74, DarkInk], [3, 14, 74, WhiteHard]] {
+        text := RegExReplace(StrUpper(ReadPart(shot, win.x + 52 * win.k, win.y + (top + way[2]) * win.k, 218 * win.k, way[3] * win.k, way[1], way[4])), "[^A-Z]")
+        if ZoneByName(text)
+            return text
+        if StrLen(text) > StrLen(found)
+            found := text
+    }
+    return found
+}
+
+ZoneByName(text) {
+    if StrLen(text) < 3
+        return 0
+    found := 0, off := 99
+    for i, z in Zones {
+        name := RegExReplace(StrUpper(z.name), "[^A-Z]"), d := WordDistance(text, name)
+        if d < off and d <= (StrLen(name) > 5 ? 2 : 1)
+            off := d, found := i
+    }
+    return found
+}
+
+; Which animals of this zone you still miss. An animal you don't have is a black shape named ???
+IndexRow(shot, win, top, place) {
+    names := []
+    for a in Animals {
+        known := false
+        for n in names
+            known := known or n = a.name
+        if a.zone = place and !known
+            names.Push(a.name)
+    }
+    ; a full bar means nothing is missing, so there is no need to look at the animals
+    if top <= 385 and IndexBarFill(shot, win, top) >= 67 {
+        Esp("row", 900, [["box", win.x + 285 * win.k, win.y + top * win.k, 775 * win.k, 430 * win.k, Zones[place].name ": finished", 0x47E557]])
+        return { need: [], have: Min(8, names.Length), all: Min(8, names.Length) }
+    }
+    points := []
+    for i, name in names {
+        if i > 8
+            break
+        x := 289 + Mod(i - 1, 4) * 193, y := top + (i > 4 ? 204 : 0)
+        points.Push(IndexMissing(shot, win, x, y, name))
+    }
+    ; the green bar under them says how many you have
+    have := -1
+    if top <= 385 {
+        fill := IndexBarFill(shot, win, top)
+        have := fill >= 67 ? points.Length : Round((fill * 10 + 5) / 758 * points.Length)
+    }
+    need := []
+    if have >= 0 {
+        ; the most likely ones, as many as the bar says
+        loop points.Length - have {
+            pick := 0
+            for i, p in points
+                if p > -9 and (!pick or p > points[pick])
+                    pick := i
+            if pick
+                need.Push(names[pick]), points[pick] := -99
+        }
+    } else
+        for i, p in points
+            if p > 0
+                need.Push(names[i])
+    drawn := []
+    for i, name in names {
+        if i > 8
+            break
+        gone := false
+        for n in need
+            gone := gone or n = name
+        drawn.Push(["box", win.x + (289 + Mod(i - 1, 4) * 193 + 4) * win.k, win.y + (top + (i > 4 ? 204 : 0) + 4) * win.k, 182 * win.k, 192 * win.k, gone ? "Missing" : "Have it", gone ? 0xFF4D4D : 0x47E557])
+    }
+    Esp("row", 1500, drawn)
+    return { need: need, have: points.Length - need.Length, all: points.Length }
+}
+
+; How far the green bar under a zone is filled, 68 = all the way
+IndexBarFill(shot, win, top) {
+    fill := 0
+    loop 68
+        if ((c := InIndex(shot, win, 289 + A_Index * 10, top + 414)) >> 8 & 255) > 175 and (c & 255) < 150
+            fill := A_Index
+    return fill
+}
+
+; Above 0 = missing. Looks at how much is pure black, and whether the name is there
+IndexMissing(shot, win, x, y, name) {
+    black := 0
+    loop 14 {
+        py := y + 48 + A_Index * 6
+        loop 20
+            if Brightest(InIndex(shot, win, x + 18 + A_Index * 7, py)) < 9
+                black += 1
+    }
+    text := RegExReplace(StrUpper(ReadPart(shot, win.x + (x + 4) * win.k, win.y + (y + 14) * win.k, 170 * win.k, 38 * win.k, 2, WhiteHard)), "[^A-Z]")
+    name := RegExReplace(StrUpper(name), "[^A-Z]")
+    named := WordDistance(text, name) <= StrLen(name) * 0.45
+    return black / 280 - 0.12 - (named ? 1 : 0)
+}
+
+; Clicks the card of a finished zone and then the claim button, if it is there
+ClaimReward(id, win, top, place) {
+    name := Zones[place].name, had := IniRead(SettingsFile, "Index", "Claimed", "")
+    ; claimed before, so don't click it again
+    if InStr("|" had "|", "|" name "|")
+        return
+    ClickAt(Look(id), win.x + 160 * win.k, win.y + (top + 250) * win.k)
+    Pause2(450, id)
+    clicked := false, says := ""
+    loop 6 {
+        shot := Look(id)
+        if !FindIndex(shot) {
+            Pause2(400, id)
+            continue
+        }
+        says := RewardButton(shot, win)
+        if says != ""
+            Esp("button", 700, [["box", win.x + 1130 * win.k, win.y + 786 * win.k, 332 * win.k, 86 * win.k, "Button: " says, 0x47E557]])
+        if says != "claim" and (clicked or says != "")
+            break
+        if says = "claim" {
+            Say("Claiming the reward of " name "...")
+            ClickAt(shot, win.x + 1296 * win.k, win.y + 829 * win.k)
+            clicked := true
+            Pause2(700, id)
+        }
+        Pause2(200, id)
+    }
+    if says = "equip"
+        IniWrite had (had = "" ? "" : "|") name, SettingsFile, "Index", "Claimed"
+    if clicked and says != "claim"
+        Say("Claimed the reward of " name)
+    else if clicked or says = "" {
+        Say(clicked ? "Could not claim the reward of " name : "Could not read the reward button of " name)
+        DirCreate A_ScriptDir "\shots"
+        SaveJpeg(Look(id), A_ScriptDir "\shots\claim.jpg")
+    }
+    ; something may have popped up over the index
+    if clicked and !WaitForIndex(id, 2500) and !OpenIndex(id)
+        throw HuntStop("The index closed after claiming")
+}
+
+; What the button at the bottom right says: "claim", "locked", "equip" or ""
+RewardButton(shot, win) {
+    for ink in [WhiteHard, DarkInk]
+        for size in [1, 2] {
+            text := RegExReplace(StrUpper(ReadPart(shot, win.x + 1130 * win.k, win.y + 786 * win.k, 332 * win.k, 86 * win.k, size, ink)), "[^A-Z]")
+            if InStr(text, "CLAIM") or WordDistance(text, "CLAIM") <= 1
+                return "claim"
+            if InStr(text, "LOCK") or WordDistance(text, "LOCKED") <= 2
+                return "locked"
+            if InStr(text, "EQUI") or InStr(text, "QUIP") or WordDistance(text, "EQUIP") <= 1
+                return "equip"
+        }
+    return ""
+}
+
+DarkInk(c) => Brightest(c) < 90 ? 0 : 255
+
+; ---- looking at one zone ----
+; How far the scope is zoomed: 0 = all the way out, 1 = max range, -1 = cannot see the bar
+ScopeZoom(shot) {
+    y := 420
+    while y < 900 {
+        c := At(shot, 126, y)
+        if ((c >> 16) & 255) > 170 and ((c >> 8) & 255) < 140 and (c & 255) < 120
+            return Max(0, Min(1, (KnobLow - y) / (KnobLow - KnobHigh)))
+        y += 2
+    }
+    return -1
+}
+
+; Goes to the zone of the index hunt without zooming to max range first. The scope opens zoomed
+; out and straight, and then the game zooms in to max range by itself. Pressing S stops that, so
+; it does that when the zone comes by. Returns false if the scope did not open straight
+GoToIndexZone(id) {
+    global viewX, viewY
+    if viewX or viewY {
+        ; after a miss: back to where the scope was before looking around
+        MoveMouseBy(-viewX, -viewY, id)
+        viewX := 0, viewY := 0
+        Pause2(120, id)
+    } else {
+        shot := Look(id), now := ScopeZoom(shot), sky := ScopeSky(shot)
+        if now < 0 or (now <= 0.15 and (sky < 0.12 or sky > 0.3)) {
+            LogRun("Scope did not open straight and zoomed out (zoom " Round(now, 2) ", sky " Round(sky * 100) "%), so going by max range")
+            return false
+        }
+        ; the name at the top is not your deepest zone here, so only go by the range number
+        FindZone(shot, false)
+        CheckIndexRange()
+        CatchZoom(id, indexZone)
+    }
+    if !pxPerCount
+        Calibrate(id)
+    ZoomToZone(id, indexZone)
+    return true
+}
+
+; Waits until the game's own zooming gets to this zone and stops it there
+CatchZoom(id, target) {
+    goal := target = 1 ? 0 : Min(1, (target + 0.15 - 2) / ZoomSpan())
+    start := A_TickCount, last := -1, lastAt := 0, moving := false, taps := 0, stillAt := start
+    while A_TickCount - start < 4000 {
+        now := ScopeZoom(Look(id)), at := A_TickCount
+        if now >= 0 and last >= 0 and now - last > 0.004 {
+            moving := true, stillAt := at
+            ; the key takes a moment to work, and it moves on in that time
+            if now + (now - last) / Max(10, at - lastAt) * 60 >= goal {
+                ZoomStep(id, false, taps ? 120 : 40, false)
+                taps += 1, now := -1
+            }
+        } else if at - stillAt > (moving ? 130 : 1300)
+            break
+        last := now, lastAt := at
+        DllCall("Sleep", "uint", 15)
+    }
+    LogRun("The game's zoom " (!moving ? "did not start" : taps ? "stopped after " taps " x S" : "went on to the end") " (" (A_TickCount - start) " ms)")
+}
+
+; How many zones the zoom bar covers. It starts at the second zone
+ZoomSpan() {
+    deep := zone ? zone : Zones.Length, part := 0.5
+    if rangeNow > 0 and deep < Zones.Length and Zones[deep].range > 0
+        part := Max(0, Min(1, Ln(rangeNow / Zones[deep].range) / Ln(Zones[deep + 1].range / Zones[deep].range)))
+    return Max(0.3, deep - 2 + part)
+}
+
+CheckIndexRange() {
+    if zone and indexZone > zone
+        throw HuntEnd("Index finished up to your range. The next zone is " Zones[indexZone].name)
+}
+
+; Zooms until the zone is right in front of you. Every zone takes the same part of the zoom bar,
+; and the name that shows at the top tells whether it is the right one
+ZoomToZone(id, target) {
+    global zoneFloor := 0
+    static speed := 0.00065    ; part of the zoom bar per ms that W or S is held, corrected while zooming
+    Say("Zooming to " Zones[target].name "...")
+    ; off = how much the names say the bar is wrong, in zones
+    span := ZoomSpan(), off := 0, hold := 0, wheel := false, idle := 0, borders := 0
+    loop 45 {
+        now := SteadyZoom(id, &name)
+        if now < 0 {
+            ; the bar is covered, so only the names help
+            if name = target or (!name and A_Index > 25)
+                return name = target
+            ZoomStep(id, name and name < target, 40, wheel), hold := 0
+            continue
+        }
+        spot := now * span + 2 + off
+        ; the game shows the next name almost half a zone before you are really in it
+        if name and spot < name - 0.5
+            off += name - 0.45 - spot, spot := name - 0.45
+        else if name and spot >= name + 0.6
+            off -= spot - name - 0.55, spot := name + 0.55
+        ; the start of the zone is best, further in you are past the first animals
+        goal := target = 1 ? 0 : Max(0, Min(1, (target + 0.15 - 2 - off) / span))
+        if target = 1 ? now < 0.02 : (name = target or !name) and (Abs(now - goal) < 0.003 or (spot >= target and spot <= target + 0.35)) {
+            shot := Look(id)
+            if target = 1 or borders >= 4 or !BorderBelow(shot) {
+                zoneFloor := FloorHue(shot, 905)
+                return true
+            }
+            ; the floor close by is still the zone before it: a bit further
+            borders += 1, off -= 0.12, hold := 0
+            continue
+        }
+        ; the first time it goes nearly all the way at once
+        if !hold
+            hold := Max(15, Min(1500, Round(Abs(goal - now) / speed * 0.95)))
+        ZoomStep(id, goal > now, hold, wheel)
+        after := SteadyZoom(id, &name), moved := Abs(after - now)
+        if moved < 0.003 {
+            idle += 1, hold := Min(500, hold * 2)
+            ; as far out as it goes
+            if idle >= 2 and goal < now and now < 0.1
+                return true
+            ; if holding the key does nothing, use the mouse wheel
+            if idle >= 3
+                wheel := !wheel, idle := 0, hold := 60
+        } else {
+            if !wheel and hold >= 150 and moved > 0.05
+                speed := Max(0.0003, Min(0.002, moved / hold))
+            idle := 0, hold := Max(15, Min(1500, Round(hold * Abs(goal - after) / moved)))
+        }
+    }
+    LogRun("Could not zoom to " Zones[target].name " for sure")
+    return false
+}
+
+ZoomStep(id, closer, ms, wheel) {
+    if wheel {
+        loop Max(1, Min(20, ms // 20)) {
+            Click closer ? "WheelUp" : "WheelDown"
+            Pause2(40, id)
+        }
+        return
+    }
+    key := closer ? "w" : "s"
+    Send "{" key " down}"
+    try
+        Pause2(ms, id)
+    finally
+        Send "{" key " up}"
+}
+
+; The zoom once it stands still, and the zone named at the top (0 = no name there)
+; true when the floor close by has another color than the floor in the middle, so the border
+; between two zones is in view. Only when the scope looks straight ahead
+BorderBelow(shot) {
+    near := FloorHue(shot, 1150), far := FloorHue(shot, 905)
+    return near and far and HueGap(near, far) > 3
+}
+
+; The hue most of the floor has around this height, 0 when it is not clear
+FloorHue(shot, y, strong := 0.45) {
+    hues := [], all := 0, best := 1
+    loop 36
+        hues.Push(0)
+    for dy in [0, 12, 24, 36]
+        loop 27 {
+            x := 1085 + A_Index * 14
+            if Abs(x - 1280) < 14
+                continue
+            all += 1
+            if h := HueOf(At(shot, x, y + dy) & 0xF0F0F0, strong)
+                hues[h] += 1
+        }
+    Near3(h) => hues[h] + hues[Mod(h, 36) + 1] + hues[Mod(h + 34, 36) + 1]
+    loop 36
+        if Near3(A_Index) > Near3(best)
+            best := A_Index
+    if Near3(best) >= all * 0.45
+        return best
+    return strong > 0.2 ? FloorHue(shot, y, 0.1) : 0
+}
+
+SteadyZoom(id, &name) {
+    last := -9
+    loop 12 {
+        Pause2(70, id)
+        shot := Look(id), now := ScopeZoom(shot)
+        if Abs(now - last) < 0.004
+            break
+        last := now
+    }
+    name := ReadZoneName(shot)
+    return now
+}
+
+; Is something of this rarity still missing?
+NeedsRank(rank) {
+    for a in Animals
+        if a.zone = indexZone and a.rank = rank and NeedsAnimal(a)
+            return true
+    return false
+}
+
+NeedsAnimal(a) {
+    if a.zone = indexZone
+        for name in indexNeed
+            if name = a.name
+                return true
+    return false
+}
+
+; ---- seeing animals on the ground ----
+; Finds things standing on the ground: everything there that does not have the color of the ground.
+; Looks in the whole scope, or only around x, y. label = a rarity label in the way. Returns a list with x, y (middle), w, h, top,
+; in a 2560 x 1369 picture
+GroundThings(shot, cx := 0, cy := 0, rx := 0, ry := 0, label := 0) {
+    static step := 7
+    s := shot.w / 2560, t := shot.h / 1369, ground := GroundColors(shot)
+    cx := Round(cx), cy := Round(cy)
+    x0 := rx ? Max(700, cx - rx) : 720, x1 := rx ? Min(1860, cx + rx) : 1840
+    y0 := rx ? Max(300, cy - ry) : Max(300, Round(720 - viewY * pxPerCount)), y1 := rx ? Min(1240, cy + ry) : 1210
+    lx := label ? label.x / s : -999, ly := label ? label.y / t : -999
+    lw := label and KnownWidths.Has(label.rank) ? KnownWidths[label.rank] / 2 + 8 : 95
+    cols := (x1 - x0) // step, rows := (y1 - y0) // step
+    things := [], above := [], bits := shot.bits, stride := shot.w
+    loop cols
+        above.Push(0)
+    loop rows {
+        y := y0 + (A_Index - 1) * step, dy := y - 684, p := bits + Round(y * t) * stride * 4
+        half := 555 ** 2 - dy * dy, half := half > 0 ? Sqrt(half) : 0
+        row := [], left := 0
+        loop cols {
+            x := x0 + (A_Index - 1) * step, mark := 0
+            if Abs(x - 1280) >= half or (Abs(x - lx) < lw and Abs(y - ly) < 21) {
+            } else if Abs(dy) < 5 or (Abs(dy) < 12 and Abs(x - 1280) > 290) {
+                ; the crosshair hides what is behind it, so what is above goes on below
+                mark := above[A_Index]
+            } else if Abs(x - 1280) < 5 or (Abs(x - 1280) < 12 and Abs(dy) > 290) {
+                mark := left
+            } else {
+                c := NumGet(p + Round(x * s) * 4, "uint")
+                if !ground.Has(c & 0xF0F0F0) {
+                    up := above[A_Index], mark := left ? left : up ? up : 0
+                    if !mark
+                        mark := { x0: x, x1: x, y0: y, y1: y, n: 0, to: 0 }, things.Push(mark)
+                    while mark.to
+                        mark := mark.to
+                    if up {
+                        while up.to
+                            up := up.to
+                        if up != mark
+                            up.to := mark, mark.x0 := Min(mark.x0, up.x0), mark.x1 := Max(mark.x1, up.x1), mark.y0 := Min(mark.y0, up.y0), mark.y1 := Max(mark.y1, up.y1), mark.n += up.n
+                    }
+                    mark.n += 1, mark.x0 := Min(mark.x0, x), mark.x1 := Max(mark.x1, x), mark.y1 := y
+                }
+            }
+            row.Push(mark), left := mark
+        }
+        above := row
+    }
+    list := []
+    for q in things {
+        w := q.x1 - q.x0 + step, h := q.y1 - q.y0 + step
+        if q.to or q.n < 8 or w < 18 or h < 28 or w > 470 or h > 400 or w > h * 2.6 or h > w * 4.5
+            continue
+        list.Push({ x: (q.x0 + q.x1) / 2, y: (q.y0 + q.y1) / 2, w: w, h: h, top: q.y0, n: q.n })
+    }
+    return list
+}
+
+; The colors of the ground: the one or two hues that cover most of it, in all their shades
+GroundColors(shot, strong := 0.45) {
+    count := Map(), hues := [], all := 0, y := Max(360, Round(790 - viewY * pxPerCount))
+    loop 36
+        hues.Push(0)
+    while y < 1200 {
+        x := 860
+        while x < 1700 {
+            c := At(shot, x, y) & 0xF0F0F0, count[c] := count.Get(c, 0) + 1, all += 1, x += 16
+            if h := HueOf(c, strong)
+                hues[h] += 1
+        }
+        y += 16
+    }
+    first := 0, second := 0, wide := []
+    loop 36
+        wide.Push(hues[A_Index] + hues[Mod(A_Index, 36) + 1] + hues[Mod(A_Index + 34, 36) + 1])
+    loop 36
+        if !first or wide[A_Index] > wide[first]
+            first := A_Index
+    loop 36
+        if HueGap(A_Index, first) > 2 and (!second or wide[A_Index] > wide[second])
+            second := A_Index
+    ; a pale floor, like snow: look again and count the pale colors too
+    if strong > 0.2 and wide[first] + wide[second] < all * 0.5
+        return GroundColors(shot, 0.1)
+    if wide[second] < all * 0.16
+        second := first
+    ; the start of the next zone, further back
+    back := [], third := first, y := Max(300, Round(705 - viewY * pxPerCount))
+    loop 36
+        back.Push(0)
+    loop 11 {
+        loop 26 {
+            c := At(shot, 1080 + A_Index * 15, y) & 0xF0F0F0
+            if h := HueOf(c, strong)
+                back[h] += 1, count[c] := count.Get(c, 0) + 3
+        }
+        y += 12
+    }
+    ; without the hues of this zone, as its floor may already start here
+    top := 0
+    loop 36
+        if HueGap(A_Index, first) > 2 and HueGap(A_Index, second) > 2 and (n := back[A_Index] + back[Mod(A_Index, 36) + 1] + back[Mod(A_Index + 34, 36) + 1]) > top
+            top := n, third := A_Index
+    if top < 50
+        third := first
+    ; the light tiles of the same floor
+    light := 0
+    for c, n in count
+        if !HueOf(c, strong) and (h := HueOf(c, 0.1)) and Max((c >> 16) & 255, (c >> 8) & 255, c & 255) >= 192 and HueGap(h, first) <= 2
+            light += n
+    ; the floor of the next zone is bright. Darker things in the same hue are animals in front of it,
+    ; like a purple coat on a purple floor
+    Shade(h) {
+        sum := 0, all9 := 0
+        for c, n in count
+            if HueGap(HueOf(c, strong), h) <= 1 and HueOf(c, strong)
+                sum += n * Max((c >> 16) & 255, (c >> 8) & 255, c & 255), all9 += n
+        return all9 ? sum / all9 * 0.82 : 0
+    }
+    dark := third != first ? Shade(third) : 0, ground := Map()
+    for c, n in count {
+        h := HueOf(c, strong)
+        if dark and h and HueGap(h, third) <= 1 and HueGap(h, first) > 1 and Max((c >> 16) & 255, (c >> 8) & 255, c & 255) < dark
+            continue
+        if !h and light > all * 0.1 and Max((c >> 16) & 255, (c >> 8) & 255, c & 255) >= 192 and HueGap(HueOf(c, 0.1), first) <= 2
+            h := HueOf(c, 0.1) ? first : 0
+        if n < all * 0.004 or !h or (HueGap(h, first) > 1 and HueGap(h, second) > 1 and HueGap(h, third) > 1)
+            continue
+        r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+        for dr in [-16, 0, 16]
+            for dg in [-16, 0, 16]
+                for db in [-16, 0, 16]
+                    ground[Max(0, Min(240, r + dr)) << 16 | Max(0, Min(240, g + dg)) << 8 | Max(0, Min(240, b + db))] := true
+    }
+    return ground
+}
+
+HueGap(a, b) => Min(Abs(a - b), 36 - Abs(a - b))
+
+; 1-36 for a strong bright color, 0 for the rest. strong = how much color it needs
+HueOf(c, strong := 0.45) {
+    r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255, top := Max(r, g, b), d := top - Min(r, g, b)
+    if top < 96 or d < top * strong
+        return 0
+    hue := top = r ? (g - b) / d : top = g ? (b - r) / d + 2 : (r - g) / d + 4
+    return Mod(Floor((hue < 0 ? hue + 6 : hue) * 6), 36) + 1
+}
+
+; Goes to the things standing on the ground, the ones that look most like a missing animal first.
+; Small animals are easily missed by only sweeping. Same results as LookForIndex
+VisitThings(id, turn, visited) {
+    side := viewX > 0 ? -1 : 1, py := indexZone = 1 ? 380 : 170
+    for vx in [-430, 0, 430] {
+        ViewTo(side * vx, py, id)
+        Pause2(SettleTime + 40, id)
+        shot := Look(id)
+        if ScreenKind(shot) != "scope" {
+            if !InScope(id)
+                return -1
+            continue
+        }
+        s := shot.w / 2560, list := [], drawn := []
+        for q in GroundThings(shot, , , , , FindLabel(shot)) {
+            q.like := LooksNeeded(shot, q), q.fx := viewX * pxPerCount + q.x - 1280, q.fy := viewY * pxPerCount + q.y - 684
+            drawn.Push(["box", q.x - q.w / 2, q.y - q.h / 2, q.w, q.h, q.like < 0.5 ? "" : q.name " " Round(Min(1, q.like) * 100) "%", q.like < 0.5 ? 0x8A8F99 : 0x47E557])
+            if q.like < 0.5
+                continue
+            ; trees and rocks stay where they are
+            for old in visited
+                if A_TickCount - old.at < 15000 and Abs(old.x - q.fx) < 30 and Abs(old.y - q.fy) < 30
+                    continue 2
+            place := list.Length + 1
+            for i, other in list
+                if q.like > other.like {
+                    place := i
+                    break
+                }
+            list.InsertAt(place, q)
+        }
+        Esp("things", 1800, drawn, true)
+        ; this many means that the floor itself was taken for animals, so only sweep here
+        if list.Length > 14
+            continue
+        for i, q in list {
+            if i > 5
+                break
+            MoveMouseBy(Round(q.fx / pxPerCount) - viewX, Round((q.fy - q.h * 0.05) / pxPerCount) - viewY, id)
+            if rank := LookForIndex(id, turn)
+                return rank
+            ; it may have walked on
+            shot := Look(id)
+            if (now := NearThing(shot, 1280, 684, 130, q.h)) and !FindLabel(shot) {
+                MoveMouseBy(Round((now.x - 1280) / pxPerCount), Round((now.y - 684) / pxPerCount), id)
+                if rank := LookForIndex(id, turn)
+                    return rank
+            }
+            visited.Push({ x: q.fx, y: q.fy, at: A_TickCount })
+        }
+        if vx = 0 and rank := VisitBack(id, turn, visited, shot, side)
+            return rank
+    }
+    return 0
+}
+
+; Animals at the far end of the zone stand in front of the next zone, with all its colors, trees and
+; walls behind them. So this goes along the end of the floor and looks at everything that stands there.
+; shot = a look straight ahead
+VisitBack(id, turn, visited, shot, side) {
+    ViewTo(0, 170, id)
+    Pause2(SettleTime + 40, id)
+    shot := Look(id)
+    if ScreenKind(shot) != "scope" or !(y := FloorEnd(shot))
+        return 0
+    ground := GroundColors(shot), fy := viewY * pxPerCount + y - 684, last := -9999, peeked := false
+    loop 24 {
+        next := 0, edgeY := fy - viewY * pxPerCount + 684, drawn := [["line", 760, edgeY, 1800, edgeY, "Far end of the zone", 0xFFD23F]]
+        for x in BackThings(shot, ground, edgeY) {
+            drawn.Push(["box", x - 25, edgeY - 45, 50, 90, "", 0xFFD23F])
+            fx := viewX * pxPerCount + x - 1280
+            if side * fx > last + 40 and Abs(fx) < 540 and (!next or side * fx < side * next.x)
+                next := { x: fx, y: fy }
+        }
+        Esp("edge", 1200, drawn, true)
+        if !next {
+            ; this view ends before the end of the zone does, so look further that way
+            if peeked or last > 60
+                return 0
+            peeked := true
+            ViewTo(side * Min(400, last + 480), fy, id)
+            Pause2(SettleTime + 15, id)
+            shot := Look(id)
+            if ScreenKind(shot) != "scope"
+                return InScope(id) ? 0 : -1
+            continue
+        }
+        peeked := false, last := side * next.x
+        for old in visited
+            if A_TickCount - old.at < 15000 and Abs(old.x - next.x) < 20 and Abs(old.y - next.y) < 20
+                continue 2
+        MoveMouseBy(Round(next.x / pxPerCount) - viewX, Round(next.y / pxPerCount) - viewY, id)
+        if rank := LookForIndex(id, turn)
+            return rank
+        visited.Push({ x: next.x, y: next.y, at: A_TickCount })
+        shot := Look(id)
+        if ScreenKind(shot) != "scope"
+            return InScope(id) ? 0 : -1
+    }
+    return 0
+}
+
+; How high the floor of this zone ends in the picture, a bit above that, or 0
+FloorEnd(shot) {
+    floor := zoneFloor ? zoneFloor : FloorHue(shot, 905)
+    if !floor
+        return 0
+    y := 900, gone := 0
+    while y > 420 {
+        n := 0, all := 0, x := 1000
+        while x < 1560 {
+            if Abs(x - 1280) > 8 {
+                h := HueOf(At(shot, x, y), 0.3), all += 1
+                if h and HueGap(h, floor) <= 2
+                    n += 1
+            }
+            x += 10
+        }
+        ; the crosshair hides a few rows
+        if Abs(y - 684) > 8 {
+            gone := n < all * 0.3 ? gone + 1 : 0
+            if gone >= 3
+                return y - 10
+        }
+        y -= 6
+    }
+    return 0
+}
+
+; Where something stands on this row: a list of x, every 60 pixels for wide things
+BackThings(shot, ground, y) {
+    list := [], from := 0, x := 760
+    if Abs(y - 684) < 16
+        y := 684 - 16
+    while x <= 1800 {
+        n := 0
+        for dy in [-9, 0, 9]
+            if Abs(y + dy - 684) > 4
+                n += ground.Has(At(shot, x, y + dy) & 0xF0F0F0) ? -1 : 1
+        ; the crosshair itself is not a thing
+        if Abs(x - 1280) < 8
+            n := from ? 1 : 0
+        if n > 0 and x < 1794
+            from := from ? from : x
+        else if from {
+            wide := x - from, parts := Max(1, Round(wide / 60))
+            if wide >= 21
+                loop parts
+                    list.Push(from + wide * (A_Index - 0.5) / parts)
+            from := 0
+        }
+        x += 7
+    }
+    return list
+}
+
+; How much this thing looks like one of the missing animals, 0 to 1
+LooksNeeded(shot, thing) {
+    s := shot.w / 2560, best := 0
+    colors := MeanColors(shot, { x: thing.x * s, y: (thing.top - 14) * shot.h / 1369 })
+    for a in Animals
+        if NeedsAnimal(a) {
+            sum := 0
+            for i, v in colors
+                sum += v * a.colors[i]
+            if sum > best
+                best := sum, thing.name := a.name
+        }
+    return best
+}
+
+; The thing on the ground closest to this spot, about as high as before. Or 0
+NearThing(shot, x, y, reach, high := 0, label := 0) {
+    best := 0, off := reach
+    for q in GroundThings(shot, x, y, reach + 160, reach + 110, label) {
+        if high and (q.h > high * 1.7 or q.h < high * 0.55)
+            continue
+        d := Sqrt((q.x - x) ** 2 + (q.y - y) ** 2)
+        if d < off
+            off := d, best := q
+    }
+    return best
+}
+
+; true when the floor next to this animal's feet has another color than in the zone you hunt in
+OnOtherFloor(shot, label) {
+    if !zoneFloor
+        return false
+    x := label.x * 2560 / shot.w, y := label.y * 1369 / shot.h, other := 0
+    if !(q := NearThing(shot, x, y + 80, 130, 0, label))
+        q := { x: x, y: y + 140, w: 200, h: 220 }
+    for side in [-1, 1] {
+        hues := [], all := 0, best := 1
+        loop 36
+            hues.Push(0)
+        loop 8 {
+            px := q.x + side * (q.w / 2 + 4 + A_Index * 7)
+            loop 5 {
+                py := q.y + q.h / 2 - 22 + A_Index * 7
+                if Abs(px - 1280) < 14 or Abs(py - 684) < 14
+                    continue
+                all += 1
+                if h := HueOf(At(shot, px, py))
+                    hues[h] += 1
+            }
+        }
+        loop 36
+            if hues[A_Index] > hues[best]
+                best := A_Index
+        near := hues[best] + hues[Mod(best, 36) + 1] + hues[Mod(best + 34, 36) + 1]
+        ; a tree or a wall may be on one side of it
+        if near < all * 0.6
+            continue
+        if HueGap(best, zoneFloor) <= 3
+            return false
+        other += 1
+    }
+    return other > 0
+}
+
+; Like Aim, but follows the animal itself. The label only shows while the crosshair is on the
+; animal, and a small one walks out from under it before the first shot
+AimThing(id, rank, label, seenAt, atX, atY) {
+    global shotColors
+    static ClickDelay := 45
+    start := A_TickCount, speed := 0, tries := 0, missed := 0, blind := 0, high := 0
+    ; positions in the field, whatever way the scope points. seen = when it was there
+    x := atX, y := atY, lastAt := seenAt, track := []
+    while A_TickCount - start < 3500 {
+        at := A_TickCount, shot := Look(id)
+        if ScreenKind(shot) != "scope"
+            return false
+        s := shot.w / 2560, baseX := viewX * pxPerCount - 1280, baseY := viewY * pxPerCount - 684
+        label := FindLabel(shot)
+        if label and label.rank != rank
+            label := 0
+        guessX := x + speed * Min(500, at - lastAt)
+        ; lost for a moment: it may have turned around, so look wider from where it was
+        thing := missed < 3 ? NearThing(shot, guessX - baseX, y - baseY, high ? 90 : 120, high, label) : NearThing(shot, x - baseX, y - baseY, 200, high, label)
+        ; the crosshair was on this thing without a label, so it is not the animal
+        if label
+            blind := 0
+        else if blind >= 2
+            thing := 0
+        if !thing and !label {
+            if (missed += 1) > 10
+                break
+            ; search around where it should be by now, as the label only shows with the crosshair on it
+            if missed > 1
+                MoveMouseBy(Round((guessX - baseX - 1280 + [0, 0, 35, -35, 70, -70, 105, -105, 0, 0, 0][missed]) / pxPerCount), Round((y - baseY - 684) / pxPerCount), id)
+            Pause2(missed > 1 ? SettleTime + 15 : 40, id)
+            continue
+        }
+        missed := 0, tries += 1
+        nowX := (thing ? thing.x : label.x / s) + baseX
+        nowY := (thing ? thing.top + thing.h * 0.45 : label.y * 1369 / shot.h + 50) + baseY
+        ; the speed over the last half second, one look alone is too rough
+        track.Push({ x: nowX, at: at })
+        while track.Length > 2 and at - track[1].at > 550
+            track.RemoveAt(1)
+        speed := track.Length > 1 ? Max(-0.35, Min(0.35, (nowX - track[1].x) / Max(80, at - track[1].at))) : 0
+        x := nowX, y := nowY, lastAt := at, high := thing ? thing.h : high
+        off := x - baseX - 1280 + speed * (A_TickCount - at + ClickDelay), offY := y - baseY - 684
+        EspAim(1280 + off, 684 + offY, rank, thing)
+        fineX := thing ? Max(9, Min(30, thing.w * 0.2)) : 22, fineY := thing ? Max(12, thing.h * 0.25) : 28
+        if tries >= 2 and Abs(off) <= fineX and Abs(offY) <= fineY {
+            ; the label proves that nothing is in the way
+            if label {
+                Click "Down"
+                Sleep ClickHold
+                Click "Up"
+                EspShot()
+                shotColors := { rank: rank, colors: MeanColors(shot, label) }
+                LogRun("Fired at " Round(off) ", " Round(offY) " pixels off, animal speed " Round(speed * 1000) ", after " (A_TickCount - start) " ms")
+                SaveShot(shot, rank)
+                return true
+            }
+            if (blind += 1) > 6
+                break
+        }
+        MoveMouseBy(Round((x - baseX - 1280 + speed * (A_TickCount - at + 90)) / pxPerCount), Round(offY / pxPerCount), id)
+        ; a picture taken too soon still shows the old view
+        Pause2(SettleTime + 15, id)
+    }
+    LogRun("Lost it while aiming (" (blind > 6 ? "no label on it" : missed > 10 ? "walked away" : "took too long") ", " tries " looks)")
+    SaveLost(rank)
+    return false
+}
+
+; Looks at everything on the ground and then sweeps over the zone, for what stands in front of a
+; wall. Shoots the first animal that is missing in the index
+FindForIndex(id) {
+    global seen := [], phase
+    ; the first zone is right below you, even when zoomed out all the way
+    rows := indexZone = 1 ? [330, 430] : [80, 160, 250]
+    steps := SweepWidth * 2 // SweepStep, phase := "Looking for " JoinNames(indexNeed) " (" Zones[indexZone].name ")"
+    loop MaxSweeps * rows.Length * 2 {
+        sweep := A_Index, py := rows[Mod(sweep - 1, rows.Length) + 1]
+        if sweep = 1
+            Say(phase), visited := []
+        if rank := VisitThings(id, (sweep - 1) // rows.Length + 1, visited)
+            return Max(0, rank)
+        side := viewX > 0 ? -1 : 1
+        loop steps + 1 {
+            ViewTo(side * (-SweepWidth + (A_Index - 1) * SweepStep), py, id)
+            if rank := LookForIndex(id, (sweep - 1) // rows.Length + 1)
+                return Max(0, rank)
+        }
+        if Mod(sweep, rows.Length) = 0
+            seen := []
+    }
+    throw HuntStop("Did not find " JoinNames(indexNeed) " in " Zones[indexZone].name)
+}
+
+; The missing animal this one looks like, or "". Labels also show through trees and walls, and
+; then nothing under it looks like any animal, so it is left alone. The longer it takes, the
+; more doubt is fine, as the colors are never exact
+IndexPick(animal, turn) {
+    top := 0, other := 0, need := 0, name := ""
+    for n, p in animal.votes {
+        p /= animal.looks, top := Max(top, p), missing := false
+        for wanted in indexNeed
+            missing := missing or wanted = n
+        ; an animal it only knows from a picture may look different here. If it keeps losing to one of
+        ; those, it is worth a shot: then it learns how that one really looks
+        if !missing
+            other := Max(other, turn > 2 and !RealLooks.Has(n) ? p - 0.35 : p)
+        else if p > need
+            need := p, name := n
+    }
+    if top < 0.6
+        return ""
+    ; it looks exactly like the animal looked in the game before. Another one that is nearly as close
+    ; is no reason to let it go, as a wrong shot costs less than missing it
+    if need >= 0.93 and RealLooks.Has(name) and need - other >= -0.04
+        return name
+    return need - other >= (turn = 1 ? 0.03 : turn < 4 ? 0 : turn < 8 ? -0.04 : -0.1) ? name : ""
+}
+
+; Returns the rarity it shot, 0 to keep looking, or -1 when the scope closed
+LookForIndex(id, turn) {
+    Pause2(SettleTime, id)
+    shot := Look(id)
+    if ScreenKind(shot) != "scope" {
+        if !InScope(id)
+            return -1
+        shot := Look(id)
+    }
+    label := FindLabel(shot)
+    if !label or !NeedsRank(label.rank)
+        return 0
+    rank := label.rank, s := shot.w / 2560
+    seenAt := A_TickCount, atX := viewX * pxPerCount + label.x / s - 1280, atY := viewY * pxPerCount + label.y * 1369 / shot.h - 684 + 50
+    animal := Remember(rank, viewX + Round((label.x - shot.w / 2) / s / pxPerCount), viewY)
+    ; take a few looks when it is not sure which one it is
+    loop 3 {
+        if animal.looks < 6
+            Recognize(shot, label, animal)
+        if (pick := IndexPick(animal, turn)) or A_Index = 3
+            break
+        Pause2(60, id)
+        shot := Look(id), label := FindLabel(shot)
+        if !label or label.rank != rank
+            break
+        seenAt := A_TickCount, atX := viewX * pxPerCount + label.x / s - 1280
+    }
+    Say(phase "`nSaw: " ListText(seen))
+    if !pick
+        return 0
+    ; animals of the zone before it can look the same. Not forever, in case the floor was misread
+    if turn < 6 and OnOtherFloor(shot, label) {
+        LogRun("Looks like " pick ", but it stands in another zone")
+        return 0
+    }
+    LogRun("Index: going for " pick)
+    return AimThing(id, rank, label, seenAt, atX, atY) ? rank : 0
+}
+
+; ---------- RECORDER ----------
+; With the toggle on, every run saves what the macro sees and what it decides in
+; the runs folder. Nothing is sent anywhere.
+RecordShot(shot, every) {
+    global recAt, recCount
+    if !recBox.Value or state != "running" or A_TickCount - recAt < every
+        return
+    if recDir = ""
+        OpenRun()
+    recAt := A_TickCount
+    name := Format("p{:05}_{:07}.jpg", recCount + 1, A_TickCount - startedAt)
+    path := A_ScriptDir "\" recDir "\" name
+    if !SaveJpeg(shot, path)
+        return
+    recCount += 1
+    recFiles.Push(path)
+    if recFiles.Length > RecordKeep
+        try FileDelete recFiles.RemoveAt(1)
+}
+
+; Makes a folder for this run and removes the oldest ones made by this recorder
+OpenRun() {
+    global recDir
+    old := ""
+    loop files A_ScriptDir "\runs\run-*", "D"
+        old .= A_LoopFilePath "`n"
+    old := StrSplit(Sort(RTrim(old, "`n")), "`n")
+    loop old.Length - RecordRuns + 1
+        if old[A_Index] != ""
+            try DirDelete old[A_Index], true
+    recDir := "runs\run-" FormatTime(, "yyyyMMdd-HHmmss")
+    DirCreate A_ScriptDir "\" recDir
+    LogRun((pickHunt.Value ? "Hunt" : pickIndex.Value ? "Index hunt" : "Shooting range") ", shoot right away: " sightList.Text)
+}
+
+; Writes a message to the log of this run, unless it is the same as the last one
+LogRun(text) {
+    static last := ""
+    if recDir = "" or !recBox.Value or text = last
+        return
+    last := text
+    try FileAppend (A_TickCount - startedAt) "`tp" Format("{:05}", recCount) "`t" StrReplace(text, "`n", " | ") "`n", A_ScriptDir "\" recDir "\log.txt", "UTF-8"
+}
+
+SaveJpeg(shot, path) {
+    static token := 0, clsid := 0
+    if !token {
+        DllCall("LoadLibrary", "str", "gdiplus")
+        input := Buffer(24, 0)
+        NumPut("uint", 1, input)
+        DllCall("gdiplus\GdiplusStartup", "uptr*", &token, "ptr", input, "ptr", 0)
+        clsid := Buffer(16)
+        DllCall("ole32\CLSIDFromString", "wstr", "{557CF401-1A04-11D3-9A73-0000F81EF32E}", "ptr", clsid)
+    }
+    DllCall("gdiplus\GdipCreateBitmapFromScan0", "int", shot.w, "int", shot.h, "int", shot.w * 4, "int", 0x22009, "ptr", shot.bits, "ptr*", &img := 0)
+    if !img
+        return false
+    result := DllCall("gdiplus\GdipSaveImageToFile", "ptr", img, "wstr", path, "ptr", clsid, "ptr", 0)
+    DllCall("gdiplus\GdipDisposeImage", "ptr", img)
+    return result = 0
+}
+
+; ---------- FINDING THE BUBBLE ----------
+
+InNoClickZone(fx, fy) {
+    for z in NoClickZones
+        if fx >= z[1] and fx <= z[3] and fy >= z[2] and fy <= z[4]
+            return true
+    return false
+}
+
+; Copies the Roblox picture into memory. Returns its pixels, size and screen position.
+Capture(hwnd) {
+    static dc := 0, bmp := 0, bits := 0, w := 0, h := 0
+    rc := Buffer(16, 0), pt := Buffer(8, 0)
+    DllCall("GetClientRect", "ptr", hwnd, "ptr", rc)
+    DllCall("ClientToScreen", "ptr", hwnd, "ptr", pt)
+    cw := NumGet(rc, 8, "int"), ch := NumGet(rc, 12, "int")
+    if cw < 200 or ch < 200
+        return 0
+    if !dc
+        dc := DllCall("CreateCompatibleDC", "ptr", 0, "ptr")
+    if cw != w or ch != h {
+        info := Buffer(40, 0)
+        NumPut("uint", 40, "int", cw, "int", -ch, "ushort", 1, "ushort", 32, info)
+        new := DllCall("CreateDIBSection", "ptr", dc, "ptr", info, "uint", 0, "ptr*", &newBits := 0, "ptr", 0, "uint", 0, "ptr")
+        if !new
+            return 0
+        DllCall("SelectObject", "ptr", dc, "ptr", new)
+        if bmp
+            DllCall("DeleteObject", "ptr", bmp)
+        bmp := new, bits := newBits, w := cw, h := ch
+    }
+    sx := NumGet(pt, 0, "int"), sy := NumGet(pt, 4, "int")
+    screen := DllCall("GetDC", "ptr", 0, "ptr")
+    ok := DllCall("BitBlt", "ptr", dc, "int", 0, "int", 0, "int", w, "int", h, "ptr", screen, "int", sx, "int", sy, "uint", 0xCC0020)
+    DllCall("ReleaseDC", "ptr", 0, "ptr", screen)
+    return ok ? { bits: bits, w: w, h: h, x: sx, y: sy } : 0
+}
+
+; Looks for a purple circle with a black ring and a yellow hand in the middle.
+; scale = 1 when the window is 2560 pixels wide.
+FindBubble(bits, w, h, scale) {
+    step := Max(8, Round(24 * scale))
+    reach := Round(340 * scale), purples := []
+    y := step
+    while y < h {
+        x := step
+        while x < w {
+            if IsPurple(NumGet(bits, (y * w + x) * 4, "uint")) {
+                purples.Push([x, y])
+                ; The middle between the black ring above and below is the center height
+                top := Walk(bits, w, h, x, y, 0, -1, reach)
+                bottom := Walk(bits, w, h, x, y, 0, 1, reach)
+                if top >= 0 and bottom >= 0 {
+                    cy := y + (bottom - top) // 2
+                    left := Walk(bits, w, h, x, cy, -1, 0, reach)
+                    right := Walk(bits, w, h, x, cy, 1, 0, reach)
+                    if left >= 0 and right >= 0 {
+                        cx := x + (right - left) // 2
+                        r := (left + right) / 2
+                        if r >= 45 * scale and r <= 170 * scale and IsBubble(bits, w, h, cx, cy, r)
+                            return { x: cx, y: cy, r: Round(r) }
+                    }
+                }
+            }
+            x += step
+        }
+        y += step
+    }
+    return purples.Length >= 4 ? FindCovered(bits, w, h, scale, purples) : 0
+}
+
+; Finds a bubble that is partly behind a bar, a button or text. Works out the circle from
+; the pieces of its black ring that still show, and returns a purple spot that is not covered.
+FindCovered(bits, w, h, scale, purples) {
+    ; where the purple ends at something black: the ring, or the border of what covers it
+    ends := []
+    for p in purples {
+        if A_Index > 150
+            break
+        for d in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+            x := p[1], y := p[2]
+            while x > 0 and y > 0 and x < w - 1 and y < h - 1 and IsPurple(NumGet(bits, (y * w + x) * 4, "uint"))
+                x += d[1], y += d[2]
+            loop 5 {
+                if IsDark(Pixel(bits, w, h, x, y)) {
+                    ends.Push([x, y])
+                    break
+                }
+                x += d[1], y += d[2]
+            }
+        }
+    }
+    if ends.Length < 6
+        return 0
+    low := 45 * scale, high := 170 * scale, best := 0, bestScore := 0
+    ; three points make a circle. Tries many and keeps the one that fits the picture best
+    loop 500 {
+        a := ends[Random(1, ends.Length)], b := ends[Random(1, ends.Length)], c := ends[Random(1, ends.Length)]
+        bx := b[1] - a[1], by := b[2] - a[2], ex := c[1] - a[1], ey := c[2] - a[2]
+        cross := 2 * (bx * ey - by * ex)
+        if Abs(cross) < 800 * scale * scale
+            continue
+        bb := bx * bx + by * by, ee := ex * ex + ey * ey
+        ux := (ey * bb - by * ee) / cross, uy := (bx * ee - ex * bb) / cross
+        r := Sqrt(ux * ux + uy * uy)
+        if r < low or r > high
+            continue
+        score := RingScore(bits, w, h, a[1] + ux, a[2] + uy, r)
+        if score > bestScore
+            bestScore := score, best := { x: a[1] + ux, y: a[2] + uy, r: r }
+        if score >= 30
+            break
+    }
+    ; a third of the ring has to show
+    if bestScore < 12 or !FadeFits(bits, w, h, best)
+        return 0
+    return OpenSpot(bits, w, h, best)
+}
+
+; How many of 36 places around the circle are purple inside and black on the ring
+RingScore(bits, w, h, cx, cy, r) {
+    static turns := CircleSpots(36)
+    n := 0
+    for s in turns {
+        if IsPurple(Pixel(bits, w, h, cx + s[1] * r * 0.94, cy + s[2] * r * 0.94)) and IsDark(Pixel(bits, w, h, cx + s[1] * r * 1.03, cy + s[2] * r * 1.03))
+            n += 1
+        else if A_Index = 26 and n < 3
+            return 0
+    }
+    return n
+}
+
+CircleSpots(count) {
+    spots := []
+    loop count
+        spots.Push([Cos(A_Index * 6.2831853 / count), Sin(A_Index * 6.2831853 / count)])
+    return spots
+}
+
+; The purple gets darker from top to bottom, so its color must match its height in the circle
+FadeFits(bits, w, h, b) {
+    static turns := CircleSpots(24)
+    right := 0, wrong := 0
+    for share in [0.25, 0.5, 0.7, 0.88]
+        for s in turns {
+            c := Pixel(bits, w, h, b.x + s[1] * b.r * share, b.y + s[2] * b.r * share)
+            if !IsPurple(c)
+                continue
+            if Abs(((c >> 16) & 255) - (174 - 41 * s[2] * share)) <= 16
+                right += 1
+            else
+                wrong += 1
+        }
+    return right >= 20 and wrong <= right * 0.15
+}
+
+; The place nearest to the middle where the purple is open all around, or 0
+OpenSpot(bits, w, h, b) {
+    static turns := CircleSpots(8), places := CircleSpots(24)
+    loop 9 {
+        share := (A_Index - 1) * 0.1
+        for s in places {
+            x := b.x + s[1] * b.r * share, y := b.y + s[2] * b.r * share
+            if InNoClickZone(x / w, y / h)
+                continue
+            open := IsPurple(Pixel(bits, w, h, x, y))
+            for q in turns
+                open := open and IsPurple(Pixel(bits, w, h, x + q[1] * b.r * 0.1, y + q[2] * b.r * 0.1))
+            if open
+                return { x: Round(x), y: Round(y), r: Round(b.r) }
+        }
+    }
+    return 0
+}
+
+; Number of pixels until the first dark one, or -1
+Walk(bits, w, h, x, y, dx, dy, reach) {
+    loop reach {
+        px := x + dx * A_Index, py := y + dy * A_Index
+        if px < 0 or py < 0 or px >= w or py >= h
+            return -1
+        if IsDark(NumGet(bits, (py * w + px) * 4, "uint"))
+            return A_Index
+    }
+    return -1
+}
+
+IsBubble(bits, w, h, cx, cy, r) {
+    ; Angles around the circle, leaving out the lower right where the "x2" is
+    static angles := [90, 135, 180, 225, 270, 315, 350]
+    purple := 0, dark := 0
+    for a in angles {
+        c := Cos(a * 0.0174533), s := Sin(a * 0.0174533)
+        if IsPurple(Pixel(bits, w, h, cx + c * r * 0.85, cy + s * r * 0.85))
+            purple += 1
+        if IsDark(Pixel(bits, w, h, cx + c * r * 1.03, cy + s * r * 1.03))
+            dark += 1
+    }
+    if purple < 6 or dark < 5
+        return false
+    hand := 0
+    for p in [[0, 0], [0, 0.15], [0.1, 0.1], [-0.05, 0.2], [0.1, 0.25]]
+        if IsHand(Pixel(bits, w, h, cx + p[1] * r, cy + p[2] * r))
+            hand += 1
+    return hand >= 3
+}
+
+Pixel(bits, w, h, x, y) {
+    x := Round(x), y := Round(y)
+    if x < 0 or y < 0 or x >= w or y >= h
+        return 0x00FF00
+    return NumGet(bits, (y * w + x) * 4, "uint")
+}
+
+; The bubble fades from D489FE at the top to 8228E5 at the bottom
+IsPurple(c) {
+    r := (c >> 16) & 255
+    if r < 120 or r > 222
+        return false
+    g := (c >> 8) & 255, b := c & 255
+    return Abs(g - (137 - (212 - r) * 1.18)) <= 14 and Abs(b - (254 - (212 - r) * 0.3)) <= 14
+}
+
+IsHand(c) => Abs(((c >> 16) & 255) - 255) <= 20 and Abs(((c >> 8) & 255) - 220) <= 20 and Abs((c & 255) - 93) <= 30
+
+IsDark(c) => ((c >> 16) & 255) < 50 and ((c >> 8) & 255) < 50 and (c & 255) < 50
+
+ReleaseButton(*) {
+    if GetKeyState("LButton")
+        Click "Up"
+}
