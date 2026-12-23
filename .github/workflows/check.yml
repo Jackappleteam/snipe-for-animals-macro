@@ -29,6 +29,17 @@ jobs:
           if ((Get-FileHash $zip).Hash -ne $env:SHA256) { throw 'This is not the AutoHotkey file we expected' }
           Expand-Archive $zip "$env:RUNNER_TEMP\ahk"
 
-      - name: Check the macro
+      - name: Look for mistakes in the code
         shell: pwsh
-        run: .github\check.ps1 -AutoHotkey "$env:RUNNER_TEMP\ahk\AutoHotkey64.exe"
+        run: |
+          $run = Start-Process "$env:RUNNER_TEMP\ahk\AutoHotkey64.exe" -ArgumentList '/ErrorStdOut=UTF-8', '/validate', 'snipe-macros.ahk' -Wait -PassThru -NoNewWindow -RedirectStandardError errors.txt
+          Get-Content errors.txt
+          exit $run.ExitCode
+
+      - name: Look for private info
+        shell: pwsh
+        run: |
+          if (Test-Path settings.ini) { throw 'settings.ini must not be uploaded, it can hold a Discord webhook link' }
+          $found = git grep -lE 'discord(app)?\.com/api/(v[0-9]+/)?webhooks/[0-9]{15,}/'
+          if ($found) { throw "Discord webhook link in: $found" }
+          exit 0
