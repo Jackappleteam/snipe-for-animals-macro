@@ -1,0 +1,7 @@
+version: 2
+updates:
+  # the only thing here with updates is what the check in .github/workflows uses
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

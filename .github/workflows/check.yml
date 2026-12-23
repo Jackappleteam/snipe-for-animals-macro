@@ -1,0 +1,34 @@
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get AutoHotkey
+        shell: pwsh
+        env:
+          VERSION: 2.0.32
+          SHA256: 384a4c125e8d7b5b77ddbd5a593ec761d3e9e96e97a95931cf56e9a077fda114
+        run: |
+          $zip = "$env:RUNNER_TEMP\ahk.zip"
+          Invoke-WebRequest "https://github.com/AutoHotkey/AutoHotkey/releases/download/v$env:VERSION/AutoHotkey_$env:VERSION.zip" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne $env:SHA256) { throw 'This is not the AutoHotkey file we expected' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\ahk"
+
+      - name: Check the macro
+        shell: pwsh
+        run: .github\check.ps1 -AutoHotkey "$env:RUNNER_TEMP\ahk\AutoHotkey64.exe"
