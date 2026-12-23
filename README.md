@@ -37,3 +37,7 @@ For the shooting range, open the range in the game first.
 - Macros may be against the rules of Roblox or the game. Use it at your own risk.
 
 Not made by or connected to Roblox or the makers of Snipe for Animals. Some of the animal colors come from the pictures on [snipeforanimals.app](https://snipeforanimals.app/animals).
+
+## License
+
+Copyright (C) 2026 Jackappleteam. Free to use, change and share under the [GPL-3.0](LICENSE). If you share your own version, its code has to be shared under the GPL-3.0 too.
