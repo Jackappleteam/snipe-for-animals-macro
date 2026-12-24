@@ -32,7 +32,7 @@ jobs:
       - name: Look for mistakes in the code
         shell: pwsh
         run: |
-          $run = Start-Process "$env:RUNNER_TEMP\ahk\AutoHotkey64.exe" -ArgumentList '/ErrorStdOut=UTF-8', '/validate', 'snipe-macros.ahk' -Wait -PassThru -NoNewWindow -RedirectStandardError errors.txt
+          $run = Start-Process "$env:RUNNER_TEMP\ahk\AutoHotkey64.exe" -ArgumentList '/ErrorStdOut=UTF-8', '/validate', 'main.ahk' -Wait -PassThru -NoNewWindow -RedirectStandardError errors.txt
           Get-Content errors.txt
           exit $run.ExitCode
 

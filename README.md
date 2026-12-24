@@ -25,7 +25,7 @@ You can also have it:
 1. Install [AutoHotkey v2](https://www.autohotkey.com/).
 2. Download the [latest release](https://github.com/jackappleteam/snipe-for-animals-macro/releases/latest) and extract the zip. Keep the files together, the macro needs them.
 3. Join Snipe for Animals and maximize Roblox.
-4. Open `snipe-macros.ahk`, pick what you want it to do and press **F7**.
+4. Open `main.ahk`, pick what you want it to do and press **F7**.
 
 Press **F7** again to stop. If something goes wrong, **F8** closes the macro right away.
 
