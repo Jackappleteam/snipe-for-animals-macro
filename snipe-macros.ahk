@@ -40,11 +40,11 @@ RecordRuns  := 3       ; recorded runs to keep, older ones are deleted
 
 ; Places it must never click, as fractions of the window: left, top, right, bottom
 NoClickZones := [
-    [0.88, 0.00, 1.00, 0.16],   ; Lucky Snipe (Robux)
-    [0.88, 0.43, 1.00, 0.58],   ; Xmas Pass and pets
-    [0.87, 0.79, 1.00, 1.00],   ; x2 Range (Robux)
-    [0.00, 0.32, 0.06, 0.60],   ; Deal, Shop, Index
-    [0.40, 0.85, 0.60, 1.00]    ; Leave
+    [0.82, 0.00, 1.00, 0.21],   ; Lucky Snipe (Robux)
+    [0.86, 0.40, 1.00, 0.60],   ; Xmas Pass and pets
+    [0.84, 0.72, 1.00, 1.00],   ; x2 Range (Robux)
+    [0.00, 0.24, 0.07, 0.63],   ; Deal, Shop, Index
+    [0.40, 0.84, 0.60, 1.00]    ; Leave
 ]
 ; ------------------------------
 
@@ -104,6 +104,7 @@ KnownWidths := Map(3, 75, 5, 171, 6, 111)    ; more are learned while hunting
 SettingsFile := A_ScriptDir "\settings.ini"
 Zones := []            ; every zone: name, range needed, best rarity
 Animals := []          ; every animal: name, zone number, rarity, income, colors
+NoLooks := Map()       ; animals it has no colors of yet, only their name and rarity
 RealLooks := Map()     ; animals whose colors come from the game itself and not from a picture
 LoadAnimals(A_ScriptDir "\animals.txt")
 LoadAnimals(A_ScriptDir "\learned.txt")    ; real colors of animals you caught, added by itself
@@ -286,6 +287,31 @@ FocusRoblox() {
     return true
 }
 
+; Minimizes the menu while the macro runs if it lies over Roblox: it would cover things the macro looks at
+; and catch its clicks. Afterwards it comes back, without taking the focus
+ClearView(running) {
+    static away := false
+    if !running {
+        if away and WinGetMinMax(ui) = -1
+            DllCall("ShowWindow", "ptr", ui.Hwnd, "int", 4)
+        away := false
+        return false
+    }
+    away := false
+    if WinGetMinMax(ui) = -1
+        return false
+    WinGetPos &x, &y, &w, &h, ui
+    try WinGetClientPos &rx, &ry, &rw, &rh, Roblox
+    catch
+        return false
+    if x < rx + rw and x + w > rx and y < ry + rh and y + h > ry {
+        WinMinimize ui
+        away := true
+        WinActivate Roblox
+    }
+    return away
+}
+
 StartMacro() {
     global clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots
     if state != "idle"
@@ -296,6 +322,7 @@ StartMacro() {
     }
     if !FocusRoblox()
         return
+    covered := ClearView(true)
     clicks := 0
     hunts := 0, sinceEquip := 0, equipFails := 0, sinceSell := 0, sellFails := 0
     runId += 1
@@ -307,6 +334,8 @@ StartMacro() {
         WatchLog(true)
         StayAwake(true)
         SetState("running", pickIndex.Value ? "Starting the index hunt..." : "Starting the hunt...")
+        if covered
+            AddLog("Menu minimized. F7 stops the macro")
         SetTimer Hunt, -400
         return
     }
@@ -326,6 +355,7 @@ StopAll(message := "") {
         if recDir != ""
             message .= "`nRecorded in " recDir
         SetState("idle", message)
+        ClearView(false)
     }
 }
 
@@ -975,6 +1005,7 @@ HuntRounds(id) {
         else {
             Say("Zooming to max range...")
             ZoomToMax(id)
+            FindZone(Look(id))
             if !pxPerCount {
                 ; the measuring needs walls and trees, so first get the scope out of the sky
                 if ScopeSky(Look(id)) > 0.3 {
@@ -1264,12 +1295,12 @@ NewestLog() {
 ; The gray box of Roblox itself, with "Disconnected" and an error code. Or 0
 DisconnectBox(shot) {
     for size in [1, 2] {
-        text := StrUpper(ReadPart(shot, 880, 420, 800, 520, size, PaleInk))
+        text := StrUpper(ReadPixels(shot, shot.w // 2 - 400, shot.h // 2 - 264, 800, 520, size, PaleInk))
         if !(text ~= "DISCONNECT|RECONNECT|ERRORCODE|JOINERROR")
             continue
         ; the small gray letters under the title need a softer look
         for size2 in [2, 3] {
-            text := StrUpper(ReadPart(shot, 1060, 560, 440, 260, size2, BoxInk))
+            text := StrUpper(ReadPixels(shot, shot.w // 2 - 220, shot.h // 2 - 124, 440, 260, size2, BoxInk))
             if RegExMatch(text, "CODE\W{0,3}(\d{3})", &m)
                 return { code: Integer(m[1]) }
             if text ~= "SAMEACCOUNT|DIFFERENTDEVICE|ANOTHERDEVICE"
@@ -1320,6 +1351,14 @@ Look(id) {
 
 ; x and y are positions in a 2560 x 1369 window
 At(shot, x, y) => Pixel(shot.bits, shot.w, shot.h, x * shot.w / 2560, y * shot.h / 1369)
+
+; The scope and the big windows grow and shrink with the Roblox window. The buttons at the sides, the
+; range number and the rarity words do not: they always have the same number of pixels. These give the
+; place of such a button, measured in a 2560 x 1369 window, for this window.
+; SideX = as far from the closest side, SideY = as far from the middle, LowY = as far from the bottom
+SideX(shot, x) => (x < 1280 ? x : shot.w - 2560 + x) * 2560 / shot.w
+SideY(shot, y) => (shot.h / 2 + y - 684.5) * 1369 / shot.h
+LowY(shot, y) => (shot.h - 1369 + y) * 1369 / shot.h
 Brightest(c) => Max((c >> 16) & 255, (c >> 8) & 255, c & 255)
 
 ; "scope", "movie" (black bars), "dark" (fading) or "home"
@@ -1743,6 +1782,11 @@ AlignScope(id) {
         MoveMouseBy(-viewX, -viewY, id)
         Pause2(120, id)
     }
+    if zone and Zones[zone].name = "Subzero" {
+        AlignToIce(id)
+        viewX := 0, viewY := 0
+        return
+    }
     turned := 0, moved := false
     loop 14 {
         shot := Look(id)
@@ -1779,6 +1823,44 @@ AlignScope(id) {
     viewX := 0, viewY := 0
 }
 
+; Subzero has no max range sign, and its light ice has the color of the sky. The dark blue wall
+; at the back ends at about 800 when the scope is straight
+AlignToIce(id) {
+    loop 6 {
+        shot := Look(id)
+        if ScreenKind(shot) != "scope"
+            return
+        edge := IceWallEdge(shot)
+        if edge and Abs(edge - 800) <= 100
+            return
+        ; nothing of the wall in view: the scope points at the floor
+        off := edge ? edge - 800 : -260
+        LogRun("Lining up the scope: ice wall " (edge ? Round(off) " pixels off" : "not in view"))
+        MoveMouseBy(0, Round(off / pxPerCount), id)
+        Pause2(120, id)
+    }
+}
+
+; Lower edge of the dark blue wall, or 0
+IceWallEdge(shot) {
+    rows := 0, edge := 0
+    loop 22 {
+        y := 250 + (A_Index - 1) * 40, n := 0
+        loop 40 {
+            c := At(shot, 900 + A_Index * 19, y), b := c & 255
+            if b > 100 and b < 190 and ((c >> 16) & 255) < 45 and ((c >> 8) & 255) < 100
+                n += 1
+        }
+        if n >= 12
+            rows += 1, edge := y
+        else if rows >= 3
+            break
+        else
+            rows := 0, edge := 0
+    }
+    return rows >= 3 ? edge : 0
+}
+
 ; Part of the scope that shows sky
 ScopeSky(shot) {
     n := 0, all := 0
@@ -1798,7 +1880,11 @@ ScopeSky(shot) {
 FindSign(shot, everywhere) {
     s := shot.w / 2560
     x0 := everywhere ? 730 : 1000, y0 := everywhere ? 240 : 540, w := everywhere ? 1100 : 600, h := everywhere ? 900 : 300
-    for line in LetterLines(shot, Round(x0 * s), Round(y0 * s), Round(w * s), Round(h * s), s * 1.75) {
+    ; in a smaller window the letters may be smaller too
+    lines := LetterLines(shot, Round(x0 * s), Round(y0 * s), Round(w * s), Round(h * s), 1.75)
+    if Abs(s - 1) > 0.1
+        lines.Push(LetterLines(shot, Round(x0 * s), Round(y0 * s), Round(w * s), Round(h * s), s * 1.75)*)
+    for line in lines {
         if line.n < 4 or line.n > 9
             continue
         text := StrUpper(ReadLine(line, shot.w // 2 - Round(x0 * s), 1))
@@ -2158,6 +2244,10 @@ LoadAnimals(path) {
                 place := i
         if p[6] = "scope"
             RealLooks[p[1]] := true
+        if p[6] = "none"
+            NoLooks[p[1]] := true
+        else if NoLooks.Has(p[1])
+            NoLooks.Delete(p[1])
         Zones[place].best := Max(Zones[place].best, Integer(p[4]))
         colors := []
         for v in StrSplit(p[7], ",")
@@ -2195,11 +2285,11 @@ ReadRange(shot) {
     ; the last ones have more room around the letters, which helps with numbers like 475B
     for way in [[RedHard, 1300, 52, [3, 2, 4, 5]], [RedHard, 1296, 62, [1]], [RedSoft, 1300, 52, [3, 2, 4, 5]], [RedSoft, 1296, 62, [2, 3, 4]], [RedHard, 1296, 62, [2, 3]]]
         for size in way[4] {
-            text := ReadPart(shot, 76, way[2], 200, way[3], size, way[1])
+            text := ReadPixels(shot, 76, shot.h - 1369 + way[2], 200, way[3], size, way[1])
             tried .= text " "
             ; behind the number may be a boost, like 15.2B (x1.12)
-            text := RegExReplace(StrReplace(StrReplace(StrUpper(text), "O", "0"), ",", "."), "[(\[{<]?X.*$|[(\[{].*$")
-            if RegExMatch(text, "(\d{1,3}(?:\.\d{1,2})?)(K|M|B|T|QA)$", &m)
+            text := RegExReplace(RegExReplace(StrReplace(StrReplace(StrUpper(text), "O", "0"), ",", "."), "[IL|]", "1"), "[(\[{<]?X.*$|[(\[{].*$")
+            if RegExMatch(text, "^\D*(\d{1,3}(?:\.\d{1,2})?)(K|M|B|T|QA)$", &m) and m[1] > 0
                 return m[1] * units[m[2]]
             ; only digits: fine for a short number, but if it is too wide the letter got lost
             if RegExMatch(text, "^\d{1,3}$") and RangeWidth(shot) <= StrLen(text) * 23 + 4
@@ -2209,13 +2299,13 @@ ReadRange(shot) {
     return -1
 }
 
-; How wide the red number is, in a 2560 wide picture. A digit is about 20, an M 27
+; How wide the red number is, in pixels. A digit is about 20, an M 27
 RangeWidth(shot) {
     first := 0, last := 0
     loop 200 {
         x := 75 + A_Index
         loop 12
-            if !RedHard(At(shot, x, 1302 + A_Index * 4)) {
+            if !RedHard(Pixel(shot.bits, shot.w, shot.h, x, shot.h - 67 + A_Index * 4)) {
                 first := first ? first : x, last := x
                 break
             }
@@ -2232,8 +2322,13 @@ WhiteSoft(c) => 255 - Min((c >> 16) & 255, (c >> 8) & 255, c & 255)
 
 ; Reads the text in a part of the picture. ink turns a color into a gray from 0 (letter) to 255
 ReadPart(shot, x, y, w, h, size, ink) {
+    s := shot.w / 2560
+    return ReadPixels(shot, Round(x * s), Round(y * shot.h / 1369), Round(w * s), Round(h * s), size, ink)
+}
+
+; The same for a place in pixels of this window
+ReadPixels(shot, x, y, w, h, size, ink) {
     static pad := 20
-    s := shot.w / 2560, x := Round(x * s), y := Round(y * shot.h / 1369), w := Round(w * s), h := Round(h * s)
     iw := w * size + pad * 2, ih := h * size + pad * 2, img := Buffer(iw * ih, 255)
     loop h {
         row := A_Index - 1
@@ -2332,7 +2427,8 @@ Worth(animal) {
 ; just as common to the left and right of it, as those are the ground
 SceneColors(shot, label, half, high) {
     s := shot.w / 2560, side := Map(), mid := Map(), points := [], ns := 0, nm := 0
-    y := 16
+    ; the word itself is always 16 pixels from its middle to its edge
+    y := Max(16, 16 / s)
     while y < 16 + high {
         py := Round(label.y + y * s), x := -half - 150
         while x <= half + 150 and py < shot.h {
@@ -2513,7 +2609,8 @@ FinishCatch(id) {
                     ClickAt(shot, 860, 150)
                     clicked := A_TickCount
                 }
-            }
+            } else if A_TickCount - start < 15000
+                asked := 0, clicked := -9999, lastRead := ""
         }
         if kind = "home" and (movie or A_TickCount - start > 8000) {
             if !homeSince
@@ -2533,9 +2630,9 @@ FinishCatch(id) {
 ; own text recognition. Returns the best rarity label: rank, x, y, text. Or 0.
 FindLabel(shot) {
     s := shot.w / 2560
-    x0 := Round(shot.w / 2 - 230 * s), y0 := Round(shot.h / 2 - 190 * s)
+    x0 := shot.w // 2 - 230, y0 := shot.h // 2 - 190
     best := 0
-    for line in LetterLines(shot, x0, y0, Round(460 * s), Round(230 * s), s) {
+    for line in LetterLines(shot, x0, y0, 460, 230, 1) {
         rank := 0
         for size in [2, 3] {
             text := ReadLine(line, shot.w // 2 - x0, size)
@@ -2544,20 +2641,20 @@ FindLabel(shot) {
                 break
         }
         ; A misread word must also have the right width, or RANGE from the max range sign passes for RARE
-        if rank and !InStr(RankNames[rank], text) and KnownWidths.Has(rank) and Abs((line.x1 - line.x0) / s - KnownWidths[rank]) > 8
+        if rank and !InStr(RankNames[rank], text) and KnownWidths.Has(rank) and Abs(line.x1 - line.x0 - KnownWidths[rank]) > 8
             rank := 0
         if !rank {
             ; a guess by width must at least be something that lives here
-            rank := RankByWidth(line, s)
+            rank := RankByWidth(line)
             if rank and zone and !Candidates(rank).Length
                 rank := 0
         } else if StrUpper(text) = StrUpper(RankNames[rank])
-            KnownWidths[rank] := (line.x1 - line.x0) / s
+            KnownWidths[rank] := line.x1 - line.x0
         if rank and (!best or rank > best.rank)
             best := { rank: rank, x: x0 + (line.x0 + line.x1) / 2, y: y0 + (line.y0 + line.y1) / 2, text: text, w: line.x1 - line.x0, h: line.y1 - line.y0 }
     }
     if best
-        Esp("label", 500, [["box", (best.x - best.w / 2) / s - 7, (best.y - best.h / 2) / s - 7, best.w / s + 14, best.h / s + 14, "", RankColors[best.rank][1]]], true)
+        Esp("label", 500, [["box", (best.x - best.w / 2) / s - 7, (best.y - best.h / 2) * 1369 / shot.h - 7, best.w / s + 14, best.h * 1369 / shot.h + 14, "", RankColors[best.rank][1]]], true)
     return best
 }
 
@@ -2667,8 +2764,8 @@ ReadLine(line, crossX, size) {
 }
 
 ; The crosshair can make a label unreadable, but each word always has the same width
-RankByWidth(line, s) {
-    wide := (line.x1 - line.x0) / s
+RankByWidth(line) {
+    wide := line.x1 - line.x0
     found := 0
     for rank, known in KnownWidths {
         if line.n < StrLen(RankNames[rank]) - 1 or line.n > StrLen(RankNames[rank]) + 2
@@ -3120,7 +3217,7 @@ EquipBest(id, twice := false) {
             Pause2(500, id)
             continue
         }
-        ClickAt(shot, 2504, 721)
+        ClickAt(shot, SideX(shot, 2504), SideY(shot, 721))
         if panel := WaitForPanel(id, 2500)
             break
     }
@@ -3192,7 +3289,7 @@ PawButton(shot) {
     loop 9 {
         y := 690 + A_Index * 6
         loop 9 {
-            c := At(shot, 2474 + A_Index * 6, y), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+            c := At(shot, SideX(shot, 2474 + A_Index * 6), SideY(shot, y)), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
             if b > 200 and r < 110 and g > 90
                 blue += 1
             else if r > 200 and g > 100 and g < 240 and b < 110
@@ -3200,7 +3297,7 @@ PawButton(shot) {
         }
     }
     if blue >= 18 and orange >= 8
-        Esp("paw", 700, [["box", 2464, 681, 80, 80, "My Animals", 0x47E557]])
+        Esp("paw", 700, [["box", SideX(shot, 2464), SideY(shot, 681), 80 * 2560 / shot.w, 80 * 1369 / shot.h, "My Animals", 0x47E557]])
     return blue >= 18 and orange >= 8
 }
 
@@ -3317,7 +3414,7 @@ SellAnimals(id) {
         }
         if button = "sure" or (button = "sell" and SaysSellAll(shot, win)) {
             clicked := clicked or button = "sure"
-            ClickAt(shot, win.x + 816 * win.k, win.y + 240 * win.k)
+            ClickAt(shot, win.x + 816 * win.k, win.y + 240 * win.ky)
             start := A_TickCount
             loop {
                 Pause2(80, id)
@@ -3335,7 +3432,7 @@ SellAnimals(id) {
         shot := Look(id)
         if !(win := FindSellWindow(shot))
             break
-        ClickAt(shot, win.x + 1028 * win.k, win.y + 64 * win.k)
+        ClickAt(shot, win.x + 1028 * win.k, win.y + 64 * win.ky)
         Pause2(700, id)
     }
     LeaveStand(id)
@@ -3544,11 +3641,11 @@ SellWindowAt(shot, top, bottom) {
         return 0
     if right - left < 700 or right - left > 1500
         return 0
-    k := (right - left) / 1096
+    k := (right - left) / 1096, ky := HeightScale(shot, k)
     ; the orange X must be there too
     orange := 0
     for p in [[-38, 0], [38, 0], [-34, -24], [34, -24], [0, -38], [0, 38]] {
-        c := At(shot, left + (1028 + p[1]) * k, top + (64 + p[2]) * k)
+        c := At(shot, left + (1028 + p[1]) * k, top + (64 + p[2]) * ky)
         if ((c >> 16) & 255) > 200 and ((c >> 8) & 255) > 50 and (c & 255) < 75
             orange += 1
     }
@@ -3557,12 +3654,12 @@ SellWindowAt(shot, top, bottom) {
     loop 8 {
         x := left + A_Index * 120 * k
         loop 8
-            if Brightest(At(shot, x, top + (121 + A_Index) * k)) < 60 {
+            if Brightest(At(shot, x, top + (121 + A_Index) * ky)) < 60 {
                 black += 1
                 break
             }
     }
-    return orange >= 4 and black >= 7 ? { x: left, y: top, k: k } : 0
+    return orange >= 4 and black >= 7 ? { x: left, y: top, k: k, ky: ky } : 0
 }
 
 IsSellBar(c) => ((c >> 16) & 255) > 195 and ((c >> 8) & 255) > 45 and ((c >> 8) & 255) < 165 and Abs(((c >> 8) & 255) - (c & 255)) < 32 and ((c >> 16) & 255) - ((c >> 8) & 255) > 85
@@ -3585,7 +3682,7 @@ SellButton(shot, win) {
     green := 0, yellow := 0, gray := 0
     for dx in [609, 1024]
         for dy in [205, 240, 275] {
-            c := At(shot, win.x + dx * win.k, win.y + dy * win.k), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+            c := At(shot, win.x + dx * win.k, win.y + dy * win.ky), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
             if g > 215 and g - r > 45 and b < 150
                 green += 1
             else if r > 225 and g > 120 and b < 90
@@ -3595,13 +3692,13 @@ SellButton(shot, win) {
         }
     says := green >= 5 ? "sell" : yellow >= 5 ? "sure" : gray >= 5 ? "empty" : ""
     if says != ""
-        Esp("button", 700, [["box", win.x + 596 * win.k, win.y + 192 * win.k, 440 * win.k, 96 * win.k, "Button: " says, 0x47E557]])
+        Esp("button", 700, [["box", win.x + 596 * win.k, win.y + 192 * win.ky, 440 * win.k, 96 * win.k, "Button: " says, 0x47E557]])
     return says
 }
 
 SaysSellAll(shot, win) {
     for size in [1, 2] {
-        text := RegExReplace(StrUpper(ReadPart(shot, win.x + 625 * win.k, win.y + 195 * win.k, 385 * win.k, 90 * win.k, size, WhiteHard)), "[^A-Z]")
+        text := RegExReplace(StrUpper(ReadPart(shot, win.x + 625 * win.k, win.y + 195 * win.ky, 385 * win.k, 90 * win.k, size, WhiteHard)), "[^A-Z]")
         if InStr(text, "SELL") or WordDistance(SubStr(text, 1, 7), "SELLALL") <= 2
             return true
     }
@@ -3610,7 +3707,7 @@ SaysSellAll(shot, win) {
 
 ; Saves the exact picture of a number that could not be read, to find out why
 SaveRangePart(shot) {
-    w := Round(300 * shot.w / 2560), h := Round(100 * shot.w / 2560)
+    w := 300, h := 100
     data := Buffer(54 + w * h * 4, 0)
     NumPut("ushort", 0x4D42, "uint", data.Size, "uint", 0, "uint", 54, data)
     NumPut("uint", 40, "int", w, "int", -h, "ushort", 1, "ushort", 32, data, 14)
@@ -3643,14 +3740,15 @@ ReadIndex(id) {
             goal += 1
         if goal > Zones.Length
             break
-        if !(top := IndexGoTo(id, win, goal)) {
+        tall := IndexNames(goal).Length > 8, row := 0
+        if tall ? !(row := IndexTallRow(id, win, &top, goal)) : !(top := IndexGoTo(id, win, goal)) {
             LogRun("Index: could not find " Zones[goal].name)
             unknown .= (unknown = "" ? "" : ", ") Zones[goal].name, goal += 1
             if (misses += 1) >= 3
                 break
             continue
         }
-        misses := 0, last := goal, row := IndexRow(Look(id), win, top, goal)
+        misses := 0, last := goal, row := row ? row : IndexRow(Look(id), win, top, goal)
         LogRun("Index: " Zones[goal].name " " row.have "/" row.all (row.need.Length ? ", missing " JoinNames(row.need) : ""))
         if row.need.Length {
             target := goal, need := row.need
@@ -3698,6 +3796,14 @@ IndexGoTo(id, win, goal) {
         ; the name of the upper zone may be under the edge. Then use the one below it
         if !here and top < 260 and here := ZoneByName(IndexTitle(lastShot, win, top + pitch))
             top += pitch
+        ; the name can't be read, but it knows where it was and how far it scrolled
+        if !here and before and steps and steps <= 8 {
+            guess := (before + (down ? 1 : -1) * steps * wheel + top) / pitch
+            if Abs(guess - Round(guess)) < 0.2 and Zones.Has(Round(guess)) {
+                here := Round(guess)
+                LogRun("Index: could not read the name, by the scrolling it is " Zones[here].name)
+            }
+        }
         if here = goal and top >= 246 and top <= 385
             return top
         place := here ? here * pitch - top : 0
@@ -3726,7 +3832,8 @@ IndexGoTo(id, win, goal) {
 
 ; The name of a zone after the last known one, or ""
 IndexNewZone(id, win) {
-    if !IndexGoTo(id, win, Zones.Length)
+    ; a zone with three rows was read at the very end of the list, so nothing comes after it
+    if IndexNames(Zones.Length).Length > 8 or !IndexGoTo(id, win, Zones.Length)
         return ""
     IndexScroll(id, win, true, 4)
     top := IndexTop(id, win)
@@ -3793,9 +3900,11 @@ LearnColors() {
             best := Max(best, sum)
         }
     ; not when it looks the same already, or when it was hidden behind a tree
-    if !known or known.rank != shown.rank or best > 0.96 or best < 0.47 or count >= 8
+    if !known or known.rank != shown.rank or best > 0.96 or (best < 0.47 and !NoLooks.Has(caught)) or count >= 8
         return
     RealLooks[known.name] := true
+    if NoLooks.Has(known.name)
+        NoLooks.Delete(known.name)
     Animals.Push({ name: known.name, zone: known.zone, rank: known.rank, income: known.income, colors: shown.colors })
     text := ""
     for v in shown.colors
@@ -3840,7 +3949,7 @@ OpenIndex(id) {
             Pause2(500, id)
             continue
         }
-        ClickAt(shot, 66, 735)
+        ClickAt(shot, SideX(shot, 66), SideY(shot, 735))
         if win := WaitForIndex(id, 2500)
             return win
     }
@@ -3852,7 +3961,7 @@ CloseIndex(id) {
         shot := Look(id)
         if !(win := FindIndex(shot))
             return true
-        ClickAt(shot, win.x + 1454 * win.k, win.y + 64 * win.k)
+        ClickAt(shot, win.x + 1454 * win.k, win.y + 64 * win.ky)
         start := A_TickCount
         loop
             Pause2(60, id)
@@ -3882,13 +3991,13 @@ IndexButton(shot) {
     loop 8 {
         y := 700 + A_Index * 7
         loop 9 {
-            c := At(shot, 20 + A_Index * 9, y)
+            c := At(shot, SideX(shot, 20 + A_Index * 9), SideY(shot, y))
             if (c & 255) > 170 and ((c >> 16) & 255) < 120 and (c & 255) - ((c >> 16) & 255) > 90
                 blue += 1
         }
     }
     if blue >= 25
-        Esp("indexButton", 700, [["box", 24, 694, 84, 84, "Index", 0x47E557]])
+        Esp("indexButton", 700, [["box", SideX(shot, 24), SideY(shot, 694), 84 * 2560 / shot.w, 84 * 1369 / shot.h, "Index", 0x47E557]])
     return blue >= 25
 }
 
@@ -3932,22 +4041,26 @@ IndexAt(shot, top, bottom) {
     k := (bottom - top + 1) / 122
     if Abs((right - left) / 1505 - k) > 0.05 * k
         return 0
-    k := (right - left) / 1505, orange := 0
+    k := (right - left) / 1505, ky := HeightScale(shot, k), orange := 0
     for p in [[-42, 0], [42, 0], [-38, -28], [38, -28], [0, -40], [0, 40]] {
-        c := At(shot, left + (1454 + p[1]) * k, top + (64 + p[2]) * k)
+        c := At(shot, left + (1454 + p[1]) * k, top + (64 + p[2]) * ky)
         if ((c >> 16) & 255) > 200 and ((c >> 8) & 255) > 25 and (c & 255) < 110
             orange += 1
     }
-    return orange >= 4 ? { x: left, y: top, k: k } : 0
+    return orange >= 4 ? { x: left, y: top, k: k, ky: ky } : 0
 }
 
 ; A color in the window, at places measured from its corner
-InIndex(shot, win, x, y) => At(shot, win.x + x * win.k, win.y + y * win.k)
+; At and ClickAt count heights in 1369ths of the window, widths in 2560ths. For something that keeps
+; its shape, like the index, this gives the scale for heights that belongs to the scale for widths
+HeightScale(shot, k) => k * (shot.w / 2560) / (shot.h / 1369)
+
+InIndex(shot, win, x, y) => At(shot, win.x + x * win.k, win.y + y * win.ky)
 
 IndexScroll(id, win, down, steps) {
     ; the mouse must be over the list
     if shot := lastShot {
-        DllCall("SetCursorPos", "int", Round(shot.x + (win.x + 660 * win.k) * shot.w / 2560), "int", Round(shot.y + (win.y + 530 * win.k) * shot.h / 1369))
+        DllCall("SetCursorPos", "int", Round(shot.x + (win.x + 660 * win.k) * shot.w / 2560), "int", Round(shot.y + (win.y + 530 * win.ky) * shot.h / 1369))
         DllCall("mouse_event", "uint", 1, "int", 1, "int", 0, "uint", 0, "uptr", 0)
         DllCall("mouse_event", "uint", 1, "int", -1, "int", 0, "uint", 0, "uptr", 0)
         Pause2(30, id)
@@ -4015,8 +4128,8 @@ IndexPhase(shot, win) {
 IndexTitle(shot, win, top) {
     ; sometimes one size gives nothing at all, so it has a few ways to try
     found := ""
-    for way in [[1, 22, 58, WhiteHard], [2, 22, 58, WhiteHard], [1, 14, 74, WhiteHard], [2, 14, 74, DarkInk], [3, 14, 74, WhiteHard]] {
-        text := RegExReplace(StrUpper(ReadPart(shot, win.x + 52 * win.k, win.y + (top + way[2]) * win.k, 218 * win.k, way[3] * win.k, way[1], way[4])), "[^A-Z]")
+    for way in [[1, 22, 58, WhiteHard], [2, 22, 58, WhiteHard], [1, 14, 74, WhiteHard], [2, 14, 74, DarkInk], [3, 14, 74, WhiteHard], [2, 22, 58, WhiteSoft], [4, 22, 58, WhiteHard], [2, 14, 74, WhiteHard], [3, 14, 74, DarkInk]] {
+        text := RegExReplace(StrUpper(ReadPart(shot, win.x + 52 * win.k, win.y + (top + way[2]) * win.ky, 218 * win.k, way[3] * win.k, way[1], way[4])), "[^A-Z]")
         if ZoneByName(text)
             return text
         if StrLen(text) > StrLen(found)
@@ -4039,17 +4152,10 @@ ZoneByName(text) {
 
 ; Which animals of this zone you still miss. An animal you don't have is a black shape named ???
 IndexRow(shot, win, top, place) {
-    names := []
-    for a in Animals {
-        known := false
-        for n in names
-            known := known or n = a.name
-        if a.zone = place and !known
-            names.Push(a.name)
-    }
+    names := IndexNames(place)
     ; a full bar means nothing is missing, so there is no need to look at the animals
     if top <= 385 and IndexBarFill(shot, win, top) >= 67 {
-        Esp("row", 900, [["box", win.x + 285 * win.k, win.y + top * win.k, 775 * win.k, 430 * win.k, Zones[place].name ": finished", 0x47E557]])
+        Esp("row", 900, [["box", win.x + 285 * win.k, win.y + top * win.ky, 775 * win.k, 430 * win.k, Zones[place].name ": finished", 0x47E557]])
         return { need: [], have: Min(8, names.Length), all: Min(8, names.Length) }
     }
     points := []
@@ -4065,6 +4171,35 @@ IndexRow(shot, win, top, place) {
         fill := IndexBarFill(shot, win, top)
         have := fill >= 67 ? points.Length : Round((fill * 10 + 5) / 758 * points.Length)
     }
+    need := IndexNeeds(names, points, have)
+    drawn := []
+    for i, name in names {
+        if i > 8
+            break
+        gone := false
+        for n in need
+            gone := gone or n = name
+        drawn.Push(["box", win.x + (289 + Mod(i - 1, 4) * 193 + 4) * win.k, win.y + (top + (i > 4 ? 204 : 0) + 4) * win.ky, 182 * win.k, 192 * win.k, gone ? "Missing" : "Have it", gone ? 0xFF4D4D : 0x47E557])
+    }
+    Esp("row", 1500, drawn)
+    return { need: need, have: points.Length - need.Length, all: points.Length }
+}
+
+; The animals of a zone in the order of the index
+IndexNames(place) {
+    names := []
+    for a in Animals {
+        known := false
+        for n in names
+            known := known or n = a.name
+        if a.zone = place and !known
+            names.Push(a.name)
+    }
+    return names
+}
+
+; The missing ones. have = how many the bar says you have, -1 = it can't be read
+IndexNeeds(names, points, have) {
     need := []
     if have >= 0 {
         ; the most likely ones, as many as the bar says
@@ -4080,17 +4215,55 @@ IndexRow(shot, win, top, place) {
         for i, p in points
             if p > 0
                 need.Push(names[i])
-    drawn := []
-    for i, name in names {
-        if i > 8
+    return need
+}
+
+; Subzero has 12 animals in three rows, more than fits in the list. It is the last zone, so this looks at
+; the lower rows and the bar at the end of the list, and then one step higher at the first row.
+; Returns 0 if it is not there
+IndexTallRow(id, win, &top, place) {
+    static bottom := 125    ; where the zone starts when the list is scrolled to its end
+    names := IndexNames(place), points := [], drawn := [], top := 0
+    if !IndexGoTo(id, win, place - 1)
+        return 0
+    IndexScroll(id, win, true, 12)
+    Pause2(600, id)
+    shot := Look(id)
+    loop 4
+        points.Push(-0.5)
+    loop names.Length - 4 {
+        i := A_Index + 4
+        points.Push(IndexMissing(shot, win, 289 + Mod(i - 1, 4) * 193, bottom + (i - 1) // 4 * 204, names[i]))
+    }
+    fill := IndexBarFill(shot, win, bottom + 204)
+    ; one step back, and check that this really is the zone
+    IndexScroll(id, win, false, 1)
+    Pause2(300, id)
+    loop 3 {
+        top := IndexTop(id, win)
+        ; the three rows look alike, so it may have taken the second one for the first
+        if top > 400
+            top -= 204
+        if ZoneByName(IndexTitle(lastShot, win, top)) = place
             break
+        if A_Index = 3
+            return 0
+        Pause2(150, id)
+    }
+    loop 4
+        points[A_Index] := IndexMissing(lastShot, win, 289 + (A_Index - 1) * 193, top, names[A_Index])
+    ; no green at all: nothing yet, or it did not look at the bar
+    have := fill >= 67 ? names.Length : fill ? Round((fill * 10 + 5) / 758 * names.Length) : -1
+    need := IndexNeeds(names, points, have)
+    for i, name in names {
         gone := false
         for n in need
             gone := gone or n = name
-        drawn.Push(["box", win.x + (289 + Mod(i - 1, 4) * 193 + 4) * win.k, win.y + (top + (i > 4 ? 204 : 0) + 4) * win.k, 182 * win.k, 192 * win.k, gone ? "Missing" : "Have it", gone ? 0xFF4D4D : 0x47E557])
+        if i <= 8
+            drawn.Push(["box", win.x + (289 + Mod(i - 1, 4) * 193 + 4) * win.k, win.y + (top + (i - 1) // 4 * 204 + 4) * win.ky, 182 * win.k, 192 * win.k, gone ? "Missing" : "Have it", gone ? 0xFF4D4D : 0x47E557])
     }
     Esp("row", 1500, drawn)
-    return { need: need, have: points.Length - need.Length, all: points.Length }
+    return { need: need, have: names.Length - need.Length, all: names.Length }
 }
 
 ; How far the green bar under a zone is filled, 68 = all the way
@@ -4111,7 +4284,7 @@ IndexMissing(shot, win, x, y, name) {
             if Brightest(InIndex(shot, win, x + 18 + A_Index * 7, py)) < 9
                 black += 1
     }
-    text := RegExReplace(StrUpper(ReadPart(shot, win.x + (x + 4) * win.k, win.y + (y + 14) * win.k, 170 * win.k, 38 * win.k, 2, WhiteHard)), "[^A-Z]")
+    text := RegExReplace(StrUpper(ReadPart(shot, win.x + (x + 4) * win.k, win.y + (y + 14) * win.ky, 170 * win.k, 38 * win.k, 2, WhiteHard)), "[^A-Z]")
     name := RegExReplace(StrUpper(name), "[^A-Z]")
     named := WordDistance(text, name) <= StrLen(name) * 0.45
     return black / 280 - 0.12 - (named ? 1 : 0)
@@ -4123,7 +4296,7 @@ ClaimReward(id, win, top, place) {
     ; claimed before, so don't click it again
     if InStr("|" had "|", "|" name "|")
         return
-    ClickAt(Look(id), win.x + 160 * win.k, win.y + (top + 250) * win.k)
+    ClickAt(Look(id), win.x + 160 * win.k, win.y + (top + 250) * win.ky)
     Pause2(450, id)
     clicked := false, says := ""
     loop 6 {
@@ -4134,12 +4307,12 @@ ClaimReward(id, win, top, place) {
         }
         says := RewardButton(shot, win)
         if says != ""
-            Esp("button", 700, [["box", win.x + 1130 * win.k, win.y + 786 * win.k, 332 * win.k, 86 * win.k, "Button: " says, 0x47E557]])
+            Esp("button", 700, [["box", win.x + 1130 * win.k, win.y + 786 * win.ky, 332 * win.k, 86 * win.k, "Button: " says, 0x47E557]])
         if says != "claim" and (clicked or says != "")
             break
         if says = "claim" {
             Say("Claiming the reward of " name "...")
-            ClickAt(shot, win.x + 1296 * win.k, win.y + 829 * win.k)
+            ClickAt(shot, win.x + 1296 * win.k, win.y + 829 * win.ky)
             clicked := true
             Pause2(700, id)
         }
@@ -4163,7 +4336,7 @@ ClaimReward(id, win, top, place) {
 RewardButton(shot, win) {
     for ink in [WhiteHard, DarkInk]
         for size in [1, 2] {
-            text := RegExReplace(StrUpper(ReadPart(shot, win.x + 1130 * win.k, win.y + 786 * win.k, 332 * win.k, 86 * win.k, size, ink)), "[^A-Z]")
+            text := RegExReplace(StrUpper(ReadPart(shot, win.x + 1130 * win.k, win.y + 786 * win.ky, 332 * win.k, 86 * win.k, size, ink)), "[^A-Z]")
             if InStr(text, "CLAIM") or WordDistance(text, "CLAIM") <= 1
                 return "claim"
             if InStr(text, "LOCK") or WordDistance(text, "LOCKED") <= 2
@@ -4395,7 +4568,7 @@ GroundThings(shot, cx := 0, cy := 0, rx := 0, ry := 0, label := 0) {
     x0 := rx ? Max(700, cx - rx) : 720, x1 := rx ? Min(1860, cx + rx) : 1840
     y0 := rx ? Max(300, cy - ry) : Max(300, Round(720 - viewY * pxPerCount)), y1 := rx ? Min(1240, cy + ry) : 1210
     lx := label ? label.x / s : -999, ly := label ? label.y / t : -999
-    lw := label and KnownWidths.Has(label.rank) ? KnownWidths[label.rank] / 2 + 8 : 95
+    lw := label and KnownWidths.Has(label.rank) ? (KnownWidths[label.rank] / 2 + 8) / s : 95 / s, lh := 21 / t
     cols := (x1 - x0) // step, rows := (y1 - y0) // step
     things := [], above := [], bits := shot.bits, stride := shot.w
     loop cols
@@ -4406,7 +4579,7 @@ GroundThings(shot, cx := 0, cy := 0, rx := 0, ry := 0, label := 0) {
         row := [], left := 0
         loop cols {
             x := x0 + (A_Index - 1) * step, mark := 0
-            if Abs(x - 1280) >= half or (Abs(x - lx) < lw and Abs(y - ly) < 21) {
+            if Abs(x - 1280) >= half or (Abs(x - lx) < lw and Abs(y - ly) < lh) {
             } else if Abs(dy) < 5 or (Abs(dy) < 12 and Abs(x - 1280) > 290) {
                 ; the crosshair hides what is behind it, so what is above goes on below
                 mark := above[A_Index]
@@ -4695,6 +4868,9 @@ LooksNeeded(shot, thing) {
     colors := MeanColors(shot, { x: thing.x * s, y: (thing.top - 14) * shot.h / 1369 })
     for a in Animals
         if NeedsAnimal(a) {
+            ; not known how it looks, so everything that stands there is worth a look
+            if NoLooks.Has(a.name) and best < 0.5
+                best := 0.5, thing.name := "?"
             sum := 0
             for i, v in colors
                 sum += v * a.colors[i]
@@ -4825,12 +5001,27 @@ AimThing(id, rank, label, seenAt, atX, atY) {
 ; Looks at everything on the ground and then sweeps over the zone, for what stands in front of a
 ; wall. Shoots the first animal that is missing in the index
 FindForIndex(id) {
-    global seen := [], phase
+    global seen := [], phase, viewX, viewY
     ; the first zone is right below you, even when zoomed out all the way
     rows := indexZone = 1 ? [330, 430] : [80, 160, 250]
     steps := SweepWidth * 2 // SweepStep, phase := "Looking for " JoinNames(indexNeed) " (" Zones[indexZone].name ")"
-    loop MaxSweeps * rows.Length * 2 {
-        sweep := A_Index, py := rows[Mod(sweep - 1, rows.Length) + 1]
+    rounds := MaxSweeps * rows.Length * 2, rare := false
+    for a in Animals
+        rare := rare or (NeedsAnimal(a) and a.rank >= 12 and Zones[a.zone].name = "Subzero")
+    loop {
+        sweep := A_Index
+        if sweep > rounds {
+            if !rare
+                break
+            ; an Eternal or better can take very long to show up, so stay here and wait for it
+            if Mod(sweep, rounds) = 1 {
+                LogRun("Still looking for " JoinNames(indexNeed) ", they are rare")
+                ViewTo(0, 0, id)
+                AlignToIce(id)
+                viewX := 0, viewY := 0, visited := []
+            }
+        }
+        py := rows[Mod(sweep - 1, rows.Length) + 1]
         if sweep = 1
             Say(phase), visited := []
         if rank := VisitThings(id, (sweep - 1) // rows.Length + 1, visited)
@@ -4851,6 +5042,19 @@ FindForIndex(id) {
 ; then nothing under it looks like any animal, so it is left alone. The longer it takes, the
 ; more doubt is fine, as the colors are never exact
 IndexPick(animal, turn) {
+    ; a missing one it has never seen: take what does not look like the others of that rarity
+    new := "", like := 0
+    for n, p in animal.votes {
+        missing := false
+        for wanted in indexNeed
+            missing := missing or wanted = n
+        if missing and NoLooks.Has(n)
+            new := n
+        else if !missing
+            like := Max(like, p / animal.looks - (turn > 2 and !RealLooks.Has(n) ? 0.35 : 0))
+    }
+    if new != "" and like < 0.72
+        return new
     top := 0, other := 0, need := 0, name := ""
     for n, p in animal.votes {
         p /= animal.looks, top := Max(top, p), missing := false

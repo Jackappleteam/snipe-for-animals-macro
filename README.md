@@ -30,7 +30,7 @@ For the shooting range, open the range in the game first.
 
 ## Good to know
 
-- It was made and tested on a 2560 x 1440 screen with Roblox maximized. Other screen sizes may not work as well.
+- It is made for a 1920 x 1080 screen with Roblox maximized, and also works at 2560 x 1440. Other screen sizes may not work as well.
 - It only plays while Roblox is the window in front, so you can't use the PC for other things at the same time.
 - **Sell all can't be undone.** It is off until you tick it.
 - Your settings are saved in `settings.ini`. If you use Discord, your webhook link is in there too, so don't share that file.
