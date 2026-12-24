@@ -89,6 +89,7 @@ indexNeed := []        ; the animals still missing in it
 indexCheck := true     ; look in the index before the next shot
 indexDone := Map()     ; finished zones whose reward was looked at in this run
 indexShots := 0        ; shots since it last looked in the index
+unlocked := 0          ; Mystery hunt: how many animals the index said you have
 rangeNow := 0          ; your range as last read in the scope, 0 = not read
 shotColors := 0        ; colors and rarity of the animal that was just shot
 caught := ""           ; name of the animal that was just caught
@@ -359,7 +360,7 @@ ClearView(running) {
 }
 
 StartMacro() {
-    global clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots
+    global clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots, unlocked
     if state != "idle" or updateBusy
         return
     if pickHunt.Value and !AnyAllowed() {
@@ -376,7 +377,7 @@ StartMacro() {
     recDir := "", recFiles := [], recCount := 0, recAt := 0, lastShot := 0, walkSide := ""
     huntWin := WinExist(Roblox)
     ; when it starts inside the scope it has not seen the mystery index yet, so then the area of last time
-    indexZone := FillsMystery() ? ZoneNumber(IniRead(SettingsFile, "Mystery", "Filling", "")) : pickMystery.Value ? PickedArea() : 0, indexNeed := [], indexCheck := true, indexDone := Map(), indexShots := 0
+    indexZone := FillsMystery() ? ZoneNumber(IniRead(SettingsFile, "Mystery", "Filling", "")) : pickMystery.Value ? PickedArea() : 0, indexNeed := [], indexCheck := true, indexDone := Map(), indexShots := 0, unlocked := 0
     if !pickRange.Value {
         WatchLog(true)
         StayAwake(true)
@@ -1356,7 +1357,7 @@ HuntRounds(id) {
             if indexing and !pickMystery.Value
                 IndexCaught()
             else if FillsMystery()
-                indexCheck := true    ; the scope doesn't always say that it is a mystery animal, so look after every shot
+                indexCheck := true    ; it looks like any other animal until it is caught, so look after every shot
         }
     }
 }
@@ -2922,9 +2923,11 @@ FinishCatch(id) {
         if kind = "movie" {
             movie := true
             if HasContinue(shot) {
-                ; the name appears letter by letter, so it counts when it reads the same twice
+                ; the name appears letter by letter, so it counts when it reads the same twice. This early
+                ; the text still says CLICK TO SKIP, which the game offers for most animals
+                early := A_TickCount - start < 1500
                 asked := asked ? asked : A_TickCount
-                if pickIndex.Value and caught = "" and A_TickCount - asked < 3500 {
+                if pickIndex.Value and !early and caught = "" and A_TickCount - asked < 3500 {
                     now := ReadCatchName(shot)
                     if now != "" and now = lastRead
                         caught := now
@@ -4494,10 +4497,20 @@ ZoneByName(text) {
 
 ; Finds the first mystery animal you still miss. Its area is the one to farm
 ReadMystery(id) {
-    global indexZone, indexCheck, indexShots
-    Say("Reading your mystery index...")
+    global indexZone, indexCheck, indexShots, unlocked
     if !(win := OpenIndex(id))
         throw HuntStop("Could not open the animal index")
+    ; the same number as last time means nothing new, so there is no need to look at the cards.
+    ; Now and then it does, in case the number was misread
+    now := UnlockedCount(lastShot, win)
+    if now and now = unlocked and indexShots < 10 {
+        LogRun("Mystery index: nothing new, still " now)
+        CloseIndex(id)
+        indexCheck := false
+        return
+    }
+    unlocked := now
+    Say("Reading your mystery index...")
     loop 4 {
         if OnMysteryTab(Look(id), win)
             break
@@ -4543,6 +4556,15 @@ ReadMystery(id) {
     IniWrite Zones[target].name, SettingsFile, "Mystery", "Filling"
     mysteryInfo.Text := "Missing the one of " Zones[target].name "`nNumber " target " of " Zones.Length
     Say("Mystery index: still missing the one of " Zones[target].name)
+}
+
+; How many animals you have, from the bar at the bottom that says Unlocked: 165/175. 0 if it can't be read
+UnlockedCount(shot, win) {
+    for ink in [WhiteHard, WhiteSoft]
+        for size in [2, 1, 3]
+            if RegExMatch(ReadPart(shot, win.x + 360 * win.k, win.y + 846 * win.ky, 390 * win.k, 48 * win.k, size, ink), "(\d{1,4})\s*/\s*(\d{2,4})$", &m) and Integer(m[1]) <= Integer(m[2])
+                return Integer(m[1])
+    return 0
 }
 
 ; The picked tab is purple, the other ones are gray
