@@ -12,28 +12,30 @@ A macro that plays the Roblox game **Snipe for Animals** for you. It watches you
 
 **Mystery hunt** goes after Mystery animals and has two styles. You can farm one area, where it shoots the first animal it finds, over and over. Or let it fill your mystery index: it looks up which one you miss first, farms that area until it is caught and then goes on with the next one.
 
-**Shooting range** clicks the purple x2 bubbles for you.
+**Shooting range** walks into your shooting range and clicks the purple x2 bubbles for you.
 
 You can also have it:
 
 - equip your best animals every few shots
 - sell everything in your backpack every few shots (it always equips your best ones first)
-- rejoin if you get disconnected
+- open the game by itself, and rejoin if you get disconnected
 - send its log to your Discord
 - draw boxes around whatever it sees and aims at, which is fun to watch (that's Advanced mode)
+
+While it runs, **F6** hides the boxes and the log on Roblox, and pressing it again brings back the ones you had on. Your settings don't change, and the next start shows them again.
 
 ## Getting started
 
 1. Install [AutoHotkey v2](https://www.autohotkey.com/).
 2. Download the [latest release](https://github.com/jackappleteam/snipe-for-animals-macro/releases/latest) and extract the zip. Keep the files together, the macro needs them.
-3. Join Snipe for Animals and maximize Roblox.
-4. Open `main.ahk`, pick what you want it to do and press **F7**.
+3. Keep Roblox maximized.
+4. Open `main.ahk`, pick what you want it to do and press **F7**. If you're not in Snipe for Animals yet, it opens the game first. If you're in another game, it leaves you there and tells you.
 
-Press **F7** again to stop. If something goes wrong, **F8** closes the macro right away.
+Press **F7** again to stop. If something goes wrong, **F8** stops everything right away and opens the menu again. With nothing running, **F8** closes the macro.
 
 When there's a new version, a yellow bar shows up at the top of the menu. Click **Download and install** and the macro updates itself. Your settings stay.
 
-Using the shooting range? Open the range in the game before you start.
+Using the shooting range? You don't have to walk there: it resets your character and walks into your range by itself.
 
 ## Before you run it
 

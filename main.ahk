@@ -4,8 +4,9 @@
 ; ============================================================
 ;  Snipe For Animals Macro
 ;  Pick a macro in the menu, then:
+;  F6 = hide or show the boxes and the log on Roblox, while a macro runs
 ;  F7 = start / stop
-;  F8 = emergency stop, closes everything
+;  F8 = emergency stop: stops at once and opens the menu again. With nothing running it closes
 ;  Macros only look and click while Roblox is the active window.
 ; ============================================================
 
@@ -20,11 +21,12 @@ MaxMinutes := 0        ; stop by itself after this many minutes. 0 = never
 ; Hunting
 WalkKey    := "s"      ; key that walks to the line from where you land after a catch
 WalkMax    := 45000    ; ms to walk before giving up
+LineLost   := 2000     ; ms without seeing the line, while walking to it, before giving up
 AfterCatch := 500      ; ms to wait at home before the next hunt
-MaxSweeps  := 25       ; give up after this many scans without a good animal
+MaxSweeps  := 13       ; give up after this many scans of all the rows without a good animal
 SweepWidth := 560      ; how far left and right to look, in pixels
 SweepStep  := 70       ; pixels between looks
-SweepRows  := [60, 150] ; how far down to look, in pixels
+SweepRows  := [60, 150, 240, 330] ; how far down to look, in pixels: far first, then nearer
 SettleTime := 60       ; ms to wait after moving the scope
 AimBelow   := 60       ; pixels below the label to aim at
 PlaceId    := "134649509355224"    ; Snipe for Animals, to join it again
@@ -32,6 +34,9 @@ RejoinWait := [5, 15, 30, 60, 120, 300, 600, 600, 900, 900]    ; seconds to wait
 AwayTime   := 20000    ; ms without your mouse and keyboard before it brings Roblox back by itself
 SellAlong  := 0.448    ; the sell box is this far past the end of the line, as part of its length
 SellAside  := 0.217    ; and this far to your side of it
+RangeCircle := 0.061   ; how big the circle of your shooting range is: from its middle to its edge, as part of the length of the line
+RangeAlong := 0.117    ; only if it cannot see that circle: it is about this far back from where you appear, away from the sell stand
+RangeAside := 0.036    ; and this far toward the line, both as part of the length of the line
 KnobLow    := 840      ; top of the red zoom knob when zoomed out, in a 1369 high window
 KnobHigh   := 429      ; and at max range
 
@@ -74,6 +79,8 @@ espList := Map()       ; what it draws, by kind
 nowSees := ""          ; which screen the macro thinks it is on
 phase := ""            ; what the hunt is doing now
 lastShot := 0          ; the last picture the hunt looked at
+viewOff := false       ; F6 hid the boxes and the log. Not saved: your settings stay as they are
+popupAt := 0           ; when a window that got in the way was last closed
 runId := 0
 hookQueue := []        ; lines waiting to be sent to Discord
 hookRequest := 0       ; the message on its way now
@@ -85,6 +92,8 @@ sinceSell := 0         ; shots since the backpack was last sold
 sellFails := 0
 indexZone := 0         ; Index hunt: the zone it is filling now. Mystery hunt: the area you picked
 zoneFloor := 0         ; the hue of the floor in the zone it is hunting in, 0 = not known
+FloorHues := [12, 9, 6.5]    ; the floors of Farm, Forest and Savanna, measured in the game
+KnownLike := 0.85            ; an animal with colors from the game is this much like itself or more
 indexNeed := []        ; the animals still missing in it
 indexCheck := true     ; look in the index before the next shot
 indexDone := Map()     ; finished zones whose reward was looked at in this run
@@ -95,6 +104,9 @@ shotColors := 0        ; colors and rarity of the animal that was just shot
 caught := ""           ; name of the animal that was just caught
 needReset := false     ; reset the character before the next walk, as it got stuck
 huntWin := 0           ; the Roblox window being used
+openFirst := false     ; the game has to be opened before the macro can start
+starting := false      ; Start or F7 was pressed and the macro is not running yet
+rightHeld := false     ; the macro is holding the right mouse button
 standAway := [0, -1]    ; which way on the screen leads away from the sell stand
 pxPerCount := 0        ; measured in the scope on the first hunt
 viewX := 0
@@ -168,7 +180,9 @@ pickHunt := MenuPart("mode", "macro", 206, 16, 135, 64, "Hunt animals", { under:
 pickIndex := MenuPart("mode", "macro", 347, 16, 120, 64, "Index hunt", { under: "bg", note: "Fills your index", click: (*) => PickMacro(pickIndex) })
 pickMystery := MenuPart("mode", "macro", 473, 16, 138, 64, "Mystery hunt", { under: "bg", note: "One area or index", click: (*) => PickMacro(pickMystery) })
 pickRange := MenuPart("mode", "macro", 617, 16, 147, 64, "Shooting range", { under: "bg", note: "Clicks purple x2", click: (*) => PickMacro(pickRange) })
-pickHunt.Value := 1
+; the mode you picked last time, so it is still picked after F8 or an update
+picks := Map("Hunt", pickHunt, "Index", pickIndex, "Mystery", pickMystery, "Range", pickRange)
+picks.Get(IniRead(SettingsFile, "Menu", "Mode", "Hunt"), pickHunt).Value := 1
 allBtn := MenuPart("button", "rarity", 622, 100, 60, 28, "All", { size: 12, click: (*) => SetAllRanks(1) })
 noneBtn := MenuPart("button", "rarity", 690, 100, 60, 28, "None", { size: 12, click: (*) => SetAllRanks(0) })
 rankBoxes := []
@@ -227,13 +241,13 @@ indexInfo := MenuPart("text", "index", 220, 316, 196, 52, "Press Start to read i
 themeBtns := []
 for i, name in ThemeNames
     themeBtns.Push(MenuPart("theme", "settings", 410 + (i - 1) * 174, 20, 166, 36, name, { click: PickTheme }))
-recoverBox := MenuPart("switch", "settings", 220, 71, 530, 42, "Reconnect on disconnect", { note: "Rejoins, and starts over when stuck. Works for everything except Shooting range", click: Flip })
+recoverBox := MenuPart("switch", "settings", 220, 71, 530, 42, "Reconnect on disconnect", { note: "Rejoins, and starts over when stuck", click: Flip })
 recoverBox.Value := IniRead(SettingsFile, "Hunt", "KeepGoing", 1)
 logBox := MenuPart("switch", "settings", 220, 113, 530, 42, "Show the log on Roblox", { note: "A gray box in the bottom right corner, only while a macro is running", click: (part, *) => (Flip(part), PlaceLog()) })
 logBox.Value := IniRead(SettingsFile, "Log", "Show", 1)
 recBox := MenuPart("switch", "settings", 220, 155, 530, 42, "Record while it runs", { note: "Saves pictures of the last " RecordRuns " runs, to find out what went wrong", click: Flip })
 recBox.Value := IniRead(SettingsFile, "Record", "Video", 0)
-advBox := MenuPart("switch", "settings", 220, 197, 530, 42, "Advanced mode", { note: "Draws boxes on Roblox around what the macro sees, aims at and clicks", click: Flip })
+advBox := MenuPart("switch", "settings", 220, 197, 530, 42, "Advanced mode", { note: "Boxes on Roblox around what the macro sees, aims at and clicks. F6 hides them", click: Flip })
 advBox.Value := IniRead(SettingsFile, "Advanced", "On", 0)
 hookBox := MenuPart("switch", "settings", 220, 252, 530, 48, "Send the log to Discord", { note: "Posts the same lines in your channel through a webhook", click: ToggleHook })
 hookBox.Value := IniRead(SettingsFile, "Discord", "On", 0)
@@ -260,7 +274,7 @@ UseTheme(themeName)
 HookChanged(false)
 ui.Show("w" MenuW " h" MenuH)
 SetTimer PlaceLog, 300
-SetTimer DrawEsp, 60
+SetTimer DrawEsp, 33
 SetTimer DiscordTick, 500
 if IniRead(SettingsFile, "Update", "Installed", "") = Version
     status.Text := "Updated to v" Version
@@ -268,10 +282,12 @@ try IniDelete SettingsFile, "Update", "Installed"
 SetTimer CheckUpdate, -1500
 SetTimer (*) => CheckUpdate(), 3600000    ; its own function, as one function has only one timer
 
-#HotIf state != "idle" or WinActive(Roblox)
+#HotIf state = "running"
+F6:: ToggleView()
+#HotIf state != "idle" or WinActive(Roblox) or WinActive(ui)
 F7:: (state = "idle") ? StartMacro() : StopAll()
 #HotIf
-F8:: ExitApp
+F8:: EmergencyStop()
 
 ; The number typed in the menu, at least 1
 ShotCount(edit) => IsInteger(edit.Value) ? Max(1, Integer(edit.Value)) : 10
@@ -295,6 +311,7 @@ SaveChoices() {
     IniWrite sellBox.Value, SettingsFile, "Sell", "On"
     IniWrite ShotCount(sellEdit), SettingsFile, "Sell", "Every"
     IniWrite themeName, SettingsFile, "Menu", "Theme"
+    IniWrite pickRange.Value ? "Range" : pickIndex.Value ? "Index" : pickMystery.Value ? "Mystery" : "Hunt", SettingsFile, "Menu", "Mode"
     IniWrite hookBox.Value, SettingsFile, "Discord", "On"
     IniWrite Trim(hookEdit.Value), SettingsFile, "Discord", "Webhook"
 }
@@ -325,26 +342,14 @@ SetState(newState, message) {
     AddLog(message)
 }
 
-FocusRoblox() {
-    if !WinExist(Roblox) {
-        status.Text := "Open Roblox first"
-        return false
-    }
-    WinActivate Roblox
-    return true
-}
-
 ; Minimizes the menu while the macro runs if it lies over Roblox: it would cover things the macro looks at
-; and catch its clicks. Afterwards it comes back, without taking the focus
+; and catch its clicks. Afterwards it always comes back, without taking the focus
 ClearView(running) {
-    static away := false
     if !running {
-        if away and WinGetMinMax(ui) = -1
+        if WinGetMinMax(ui) = -1
             DllCall("ShowWindow", "ptr", ui.Hwnd, "int", 4)
-        away := false
         return false
     }
-    away := false
     if WinGetMinMax(ui) = -1
         return false
     WinGetPos &x, &y, &w, &h, ui
@@ -353,23 +358,56 @@ ClearView(running) {
         return false
     if x < rx + rw and x + w > rx and y < ry + rh and y + h > ry {
         WinMinimize ui
-        away := true
-        WinActivate Roblox
+        try WinActivate Roblox
+        return true
     }
-    return away
+    return false
 }
 
+; Starting waits a moment for Roblox, so a second Start or F7 in that time does nothing
 StartMacro() {
-    global clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots, unlocked
-    if state != "idle" or updateBusy
+    global starting
+    if starting or state != "idle" or updateBusy
         return
+    starting := true
+    try
+        BeginMacro()
+    finally {
+        starting := false
+        ; it did not start, so the menu comes back if it was minimized for it
+        if state = "idle"
+            ClearView(false)
+    }
+}
+
+BeginMacro() {
+    global viewOff, clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots, unlocked, openFirst, needReset
     if pickHunt.Value and !AnyAllowed() {
         status.Text := "Tick at least one rarity first"
         return
     }
-    if !FocusRoblox()
-        return
-    covered := ClearView(true)
+    open := !WinExist(Roblox), covered := false
+    if !open {
+        text := LastLog()
+        WinActivate Roblox
+        WinWaitActive Roblox, , 1
+        ; only now: a minimized Roblox has no place on the screen yet, so it would seem not to be covered
+        covered := ClearView(true)
+        Sleep 200
+        ; F8 was pressed during the wait
+        if !starting
+            return
+        shot := Capture(WinExist(Roblox))
+        where := WhereIsRoblox(text, shot and PawButton(shot))
+        if where = "other" {
+            status.Text := "Roblox is in another game. Leave it first"
+            return
+        }
+        open := where = "home"
+    }
+    openFirst := open
+    needReset := false
+    viewOff := false
     clicks := 0
     hunts := 0, sinceEquip := 0, equipFails := 0, sinceSell := 0, sellFails := 0
     runId += 1
@@ -378,33 +416,52 @@ StartMacro() {
     huntWin := WinExist(Roblox)
     ; when it starts inside the scope it has not seen the mystery index yet, so then the area of last time
     indexZone := FillsMystery() ? ZoneNumber(IniRead(SettingsFile, "Mystery", "Filling", "")) : pickMystery.Value ? PickedArea() : 0, indexNeed := [], indexCheck := true, indexDone := Map(), indexShots := 0, unlocked := 0
-    if !pickRange.Value {
-        WatchLog(true)
-        StayAwake(true)
-        SetState("running", pickIndex.Value ? "Starting the index hunt..." : pickMystery.Value ? "Starting the mystery hunt..." : "Starting the hunt...")
-        if covered
-            AddLog("Menu minimized. F7 stops the macro")
-        SetTimer Hunt, -400
+    WatchLog(true)
+    StayAwake(true)
+    ; F8 can have come in by now, with a Reload that could not open the macro again
+    if !starting {
+        StayAwake(false)
         return
     }
-    SetState("running", "Watching for x2...")
-    SetTimer Scan, ScanEvery
+    SetState("running", open ? "Opening Snipe for Animals..." : pickRange.Value ? "Starting the shooting range..." : pickIndex.Value ? "Starting the index hunt..." : pickMystery.Value ? "Starting the mystery hunt..." : "Starting the hunt...")
+    if covered
+        AddLog("Menu minimized. F7 stops the macro")
+    SetTimer Hunt, -400
 }
 
 StopAll(message := "") {
     was := state
-    SetTimer Scan, 0
+    SetTimer Hunt, 0
     if was = "running" {
         ReleaseKeys()
         StayAwake(false)
         if message = ""
-            message := !pickRange.Value ? "Stopped. Shots: " hunts : "Stopped. x2 clicked: " clicks
+            message := "Stopped. " Tally()
         LogRun(message)
         if recDir != ""
             message .= "`nRecorded in " recDir
         SetState("idle", message)
-        ClearView(false)
     }
+    ClearView(false)
+}
+
+; What the macro has done so far
+Tally() => pickRange.Value ? "x2 clicked: " clicks : "Shots: " hunts
+
+; F8: while a macro runs or starts, it lets go of everything and opens the macro again, so the menu
+; is ready. With nothing running it closes the macro
+EmergencyStop() {
+    global starting
+    if state = "idle" and !starting
+        ExitApp
+    starting := false
+    SetTimer Hunt, 0
+    ReleaseKeys()
+    StayAwake(false)
+    SetState("idle", "Stopped")
+    Reload
+    Sleep 2000    ; the new one closes this one during this wait
+    ClearView(false)    ; only here when it could not open again
 }
 
 ; ---------- HOW THE MENU IS DRAWN ----------
@@ -644,7 +701,7 @@ DrawBackdrop() {
     art.Image(A_ScriptDir "\icon.png", 57, 20, 76)
     art.Write("Snipe For Animals", 0, 102, 190, 24, 16, c.text, true, 1)
     art.Write("Macro v" Version, 0, 123, 190, 20, 13, c.dim, false, 1)
-    art.Write("F8 closes everything", 0, 438, 190, 20, 12, c.dim, false, 1)
+    art.Write("F8 stops now or closes", 0, 438, 190, 20, 12, c.dim, false, 1)
     if page = "settings" {
         art.Box(206, 16, 558, 44, 10, c.card), art.Write("Theme", 220, 26, 150, 24, 14, c.text, true)
         art.Box(206, 68, 558, 174, 10, c.card)
@@ -669,7 +726,7 @@ DrawBackdrop() {
         }
     } else {
         art.Box(206, 92, 558, 282, 10, c.card), art.Write("How to use it", 220, 104, 300, 24, 14, c.text, true)
-        for i, line in ["Open the shooting range in the game.", "Press Start or F7.", "It clicks every purple x2 bubble. The game shoots for you."] {
+        for i, line in ["Press Start or F7.", "It resets your character and walks into your shooting range.", "It clicks every purple x2 bubble. The game shoots for you."] {
             art.Dot(232, 154 + (i - 1) * 40, 12, c.field), art.Write(i, 220, 142 + (i - 1) * 40, 24, 24, 12, c.text, true, 1)
             art.Write(line, 256, 142 + (i - 1) * 40, 480, 24, 14, c.text)
         }
@@ -737,6 +794,7 @@ ShowHuntParts() {
 PickMacro(choice) {
     pickRange.Value := choice = pickRange, pickHunt.Value := choice = pickHunt, pickIndex.Value := choice = pickIndex, pickMystery.Value := choice = pickMystery
     ShowHuntParts()
+    SaveChoices()
 }
 
 ; Mystery hunt: farm one area, or go through the mystery index
@@ -1184,44 +1242,258 @@ JsonText(text) {
 }
 
 ; ---------- SHOOTING RANGE ----------
-Scan() {
+; Clicks every purple x2 bubble, and walks into your shooting range whenever you are not in it
+RangeRounds(id) {
     global clicks
-    if state != "running"
-        return
-    if MaxMinutes > 0 and A_TickCount - startedAt >= MaxMinutes * 60000 {
-        StopAll("Time limit reached. x2 clicked: " clicks)
-        return
-    }
-    hwnd := WinActive(Roblox)
-    if !hwnd
-        return
-    shot := Capture(hwnd)
-    if !shot
-        return
-    RecordShot(shot, RecordRange)
-    bubble := FindBubble(shot.bits, shot.w, shot.h, shot.w / 2560)
-    if bubble
-        Esp("bubble", 700, [["ring", bubble.x * 2560 / shot.w, bubble.y * 1369 / shot.h, 70, 0, "x2", 0xC04DFF]])
-    if !bubble or InNoClickZone(bubble.x / shot.w, bubble.y / shot.h)
-        return
-    if state != "running" or !WinActive(Roblox)
-        return
+    ; at the start it goes after half a second, so one bad look is not enough
+    outSince := A_TickCount - 2500
+    inSince := 0, before := 0, short := 0    ; when it got in, the clicks then, and short stays in a row
+    loop {
+        shot := Look(id)
+        if !AtRange(shot) {
+            outSince := outSince ? outSince : A_TickCount
+            if A_TickCount - outSince > 3000 {
+                if inSince {
+                    ; falling out right after getting in, again and again: resetting more will not help
+                    short := outSince - inSince < 15000 and clicks = before ? short + 1 : 0
+                    if short >= 3
+                        throw HuntStop("The shooting range closed right after going in, 3 times in a row")
+                }
+                GoToRange(id)
+                outSince := 0, inSince := A_TickCount, before := clicks
+            } else
+                Pause2(100, id)
+            continue
+        }
+        outSince := 0
+        if !inSince
+            inSince := A_TickCount, before := clicks
+        bubble := FindBubble(shot.bits, shot.w, shot.h, shot.w / 2560)
+        if bubble
+            Esp("bubble", 700, [["ring", bubble.x * 2560 / shot.w, bubble.y * 1369 / shot.h, 70, 0, "x2", 0xC04DFF]])
+        if !bubble or InNoClickZone(bubble.x / shot.w, bubble.y / shot.h) {
+            Pause2(ScanEvery, id)
+            continue
+        }
+        Check(id)
 
-    DllCall("SetCursorPos", "int", shot.x + bubble.x, "int", shot.y + bubble.y)
-    EspClick(bubble.x * 2560 / shot.w, bubble.y * 1369 / shot.h)
-    ; Roblox can miss an instant move, so nudge the mouse by one pixel
-    DllCall("mouse_event", "uint", 1, "int", 1, "int", 0, "uint", 0, "uptr", 0)
-    DllCall("mouse_event", "uint", 1, "int", -1, "int", 0, "uint", 0, "uptr", 0)
-    Sleep 20
-    if state != "running" or !WinActive(Roblox)
+        DllCall("SetCursorPos", "int", shot.x + bubble.x, "int", shot.y + bubble.y)
+        EspClick(bubble.x * 2560 / shot.w, bubble.y * 1369 / shot.h)
+        ; Roblox can miss an instant move, so nudge the mouse by one pixel
+        DllCall("mouse_event", "uint", 1, "int", 1, "int", 0, "uint", 0, "uptr", 0)
+        DllCall("mouse_event", "uint", 1, "int", -1, "int", 0, "uint", 0, "uptr", 0)
+        Sleep 20
+        Check(id)
+        Click "Down"
+        Sleep ClickHold
+        Click "Up"
+        clicks += 1
+        ; not over the message of a stop that came during the click
+        if state = "running"
+            Say("x2 clicked: " clicks)
+        Pause2(AfterClick, id)
+    }
+}
+
+; Walks from your plot onto the dashed circle. It resets first, so it knows where it stands
+GoToRange(id) {
+    ; where to look when stepping on the circle did nothing, in cells next to it. Also steps out and in again
+    static around := [[0, 0], [2, 0], [-2, 0], [0, -2], [0, 2], [0, -6], [0, 0], [4, -1], [-4, -1], [0, 4]]
+    Say("Going to the shooting range...")
+    start := A_TickCount, pressed := 0
+    while (kind := ScreenKind(shot := Look(id))) != "home" {
+        ; a catch can take 20 seconds
+        if A_TickCount - start > 30000
+            throw HuntStop("Cannot go to the shooting range (I see: " kind ")")
+        ; E leaves the scope. Only when it is really open, as the key does other things at home
+        if kind = "scope" and A_TickCount - pressed > 3000 and ScopeZoom(shot) >= 0 and InScope(id) {
+            Say("Leaving the scope...")
+            Send "{e down}"
+            Sleep 60
+            Send "{e up}"
+            pressed := A_TickCount
+        }
+        Pause2(200, id)
+    }
+    if AtRange(shot)
         return
-    Click "Down"
-    Sleep ClickHold
-    Click "Up"
-    clicks += 1
-    if state = "running"
-        Say("x2 clicked: " clicks)
-    Sleep AfterClick
+    CloseAnimals(id)
+    CloseIndex(id)
+    if !ResetCharacter(id)
+        throw HuntStop("Could not reset your character")
+    mark := {}
+    if !WalkToSpot(id, RangeSpot.Bind(mark), around, AtRange, (ms) => WaitForRange(id, ms))
+        throw HuntStop("Could not get into the shooting range")
+}
+
+WaitForRange(id, ms) {
+    start := A_TickCount
+    while !AtRange(Look(id)) {
+        if A_TickCount - start >= ms
+            return false
+        Pause2(80, id)
+    }
+    return true
+}
+
+; The dashed circle of your shooting range, in cells. It works out where the
+; circle is as part of the line, and keeps that: then it stays put while you walk. It is only kept when two
+; looks in a row agree. Returns 0 until then. If it does not see the circle, it zooms out a few times, and at
+; last it guesses from where you appeared after the reset
+RangeSpot(mark, shot, line, &length) {
+    fixed := mark.HasOwnProp("along")
+    if !fixed
+        length := 0    ; each look on its own until then
+    f := LineSides(shot, line, &length)
+    if fixed
+        along := mark.along, aside := mark.aside
+    else {
+        now := A_TickCount
+        if !mark.HasOwnProp("start")
+            mark.start := now, mark.wheel := now, mark.guess := false
+        if ring := FindCircle(shot, f, length)
+            mark.guess := false, dx := ring.x - f.near.x, dy := ring.y - f.near.y, moveX := 0, moveY := 0
+        else if now - mark.start < 3500 {
+            if now - mark.wheel > 800 {
+                mark.wheel := now
+                loop 4 {
+                    Click "WheelDown"
+                    Sleep 30
+                }
+            }
+            return 0
+        } else {
+            if !mark.guess
+                mark.guess := true, LogRun("Cannot see the circle of the shooting range, so guessing where it is")
+            dx := 64 - f.near.x, dy := 33.5 - f.near.y, moveX := RangeAlong, moveY := RangeAside
+        }
+        along := (dx * f.sx + dy * f.sy) / length - moveX
+        aside := (dx * f.nx + dy * f.ny) / length - moveY
+    }
+    x := f.near.x + (f.sx * along + f.nx * aside) * length
+    y := f.near.y + (f.sy * along + f.ny * aside) * length
+    if !fixed {
+        if !mark.HasOwnProp("since")
+            mark.since := A_TickCount
+        agrees := mark.HasOwnProp("x") and Sqrt((x - mark.x) ** 2 + (y - mark.y) ** 2) < 1
+        mark.x := x, mark.y := y
+        if !agrees and A_TickCount - mark.since < 2000
+            return 0
+        mark.along := along, mark.aside := aside
+    }
+    Esp("goal", 500, [["ring", x * 20, y * 20, 40, 0, "Shooting range", 0x47E557]])
+    return { x: x, y: y }
+}
+
+; Looks for that circle of white dashes from above, on your side of the line (f = LineSides). Its size goes
+; with the length of the line. Every white pixel votes for the places that could be the middle of its
+; circle, and the best ones are checked for dashes all around. Returns x and y in cells, or 0
+FindCircle(shot, f, length) {
+    static angles := []
+    if !angles.Length
+        loop 36
+            angles.Push([Cos(A_Index * 0.17453293), Sin(A_Index * 0.17453293)])
+    cell := shot.w / 128, size := RangeCircle * length * cell
+    if size < 8
+        return 0
+    White(c) => ((c >> 16) & 255) > 185 and ((c >> 8) & 255) > 225 and (c & 255) > 180
+    ; the corners of the part of the field where a circle can be
+    x0 := 1e9, x1 := -1e9, y0 := 1e9, y1 := -1e9
+    for along in [-2, 1]
+        for aside in [0.36, 0.68] {
+            x := (f.near.x + (f.sx * along + f.nx * aside) * length) * cell, y := (f.near.y + (f.sy * along + f.ny * aside) * length) * cell
+            x0 := Min(x0, x), x1 := Max(x1, x), y0 := Min(y0, y), y1 := Max(y1, y)
+        }
+    x0 := Max(Ceil(size), Floor(x0)), x1 := Min(shot.w - Ceil(size), Ceil(x1)), y0 := Max(0, Floor(y0)), y1 := Min(shot.h - 1, Ceil(y1))
+    step := Max(1, Floor(size / 18)), bin := size / 5, votes := Map(), y := y0, thin := Max(3, Round(size * 0.25)) * 4
+    while y <= y1 {
+        p := shot.bits + y * shot.w * 4, x := x0
+        while x <= x1 {
+            ; a dash is thin, at least one way. That leaves out most of what is white
+            if White(NumGet(p + x * 4, "uint")) and !(White(NumGet(p + x * 4 - thin, "uint")) and White(NumGet(p + x * 4 + thin, "uint")))
+                for a in angles {
+                    key := Round((y - a[2] * size) / bin) * 10000 + Round((x - a[1] * size) / bin)
+                    votes[key] := votes.Get(key, 0) + 1
+                }
+            x += step
+        }
+        y += step
+    }
+    order := "", least := 10
+    for key, n in votes
+        if n >= least
+            order .= n "|" key "`n"
+    ; the best place of every circle there is
+    rings := []
+    loop parse Sort(RTrim(order, "`n"), "N R"), "`n" {
+        if A_Index > 60 or A_LoopField = ""
+            break
+        key := Integer(StrSplit(A_LoopField, "|")[2]), cy := Round(key / 10000), cx := key - cy * 10000
+        most := 0
+        for part in [0.9, 1, 1.1]
+            most := Max(most, Dashes(cx * bin, cy * bin, size * part))
+        if most < 7
+            continue
+        known := 0
+        for q in rings
+            if Abs(q.x - cx * bin) < size and Abs(q.y - cy * bin) < size
+                known := q
+        if !known
+            rings.Push({ x: cx * bin, y: cy * bin, most: most })
+        else if most > known.most
+            known.x := cx * bin, known.y := cy * bin, known.most := most
+    }
+    best := 0
+    for q in rings {
+        if A_Index > 6
+            break
+        ; the vote is only good to a few pixels, so try around it
+        cx := q.x, cy := q.y
+        for dy in [-0.8, -0.4, 0, 0.4, 0.8]
+            for dx in [-0.8, -0.4, 0, 0.4, 0.8]
+                for part in [0.9, 1, 1.1]
+                    if (n := Dashes(cx + dx * bin, cy + dy * bin, size * part)) > q.most
+                        q.most := n, q.x := cx + dx * bin, q.y := cy + dy * bin
+        ; the target in the middle hides a part of it
+        if q.most < 15
+            continue
+        q.dark := Outline(q.x, q.y)
+        if !best or q.dark > best.dark
+            best := q
+    }
+    ; the circle of someone else shows too while they shoot there, but only your own target has a black outline
+    return best and best.dark >= 0.024 ? { x: best.x / cell, y: best.y / cell } : 0
+
+    ; which part of the circle is black
+    Outline(cx, cy) {
+        n := 0, all := 0, d := Max(1, size / 25), y := -1.05 * size
+        while y <= 1.05 * size {
+            x := -0.95 * size
+            while x <= 0.95 * size {
+                c := Pixel(shot.bits, shot.w, shot.h, cx + x, cy + y), all += 1, x += d
+                if ((c >> 16) & 255) < 40 and ((c >> 8) & 255) < 60 and (c & 255) < 40
+                    n += 1
+            }
+            y += d
+        }
+        return n / all
+    }
+
+    ; in how many of the 36 directions there is a white dash with something else inside and outside of it
+    Dashes(cx, cy, r) {
+        n := 0
+        for a in angles {
+            hit := false
+            for off in [0, -0.05, 0.05]
+                if White(Pixel(shot.bits, shot.w, shot.h, cx + a[1] * r * (1 + off), cy + a[2] * r * (1 + off))) {
+                    hit := true
+                    break
+                }
+            if hit and !White(Pixel(shot.bits, shot.w, shot.h, cx + a[1] * r * 0.78, cy + a[2] * r * 0.78)) and !White(Pixel(shot.bits, shot.w, shot.h, cx + a[1] * r * 1.24, cy + a[2] * r * 1.24))
+                n += 1
+        }
+        return n
+    }
 }
 
 ; ---------- HUNTING ----------
@@ -1241,16 +1513,22 @@ class HuntLost extends HuntStop {
 }
 
 Hunt() {
-    id := runId, message := "", again := { fails: 0, rejoins: 0, kicks: 0 }, before := hunts
+    id := runId, message := "", again := { fails: 0, rejoins: 0, kicks: 0 }, before := hunts + clicks
     loop {
         problem := 0
-        try
-            HuntRounds(id)
-        catch HuntStop as e
+        try {
+            if openFirst and !LoadGame(id)
+                throw HuntStop("Could not get in the game")
+            if pickRange.Value
+                RangeRounds(id)
+            else
+                HuntRounds(id)
+        } catch HuntStop as e
             problem := e
         catch as e {
             if !recoverBox.Value {
                 ReleaseKeys()
+                StopAll("Something went wrong: " e.Message)
                 throw e
             }
             problem := HuntStop("Something went wrong: " e.Message)
@@ -1260,13 +1538,17 @@ Hunt() {
         message := problem.Message
         if problem is HuntEnd or !recoverBox.Value or state != "running" or runId != id
             break
-        ; every shot shows that it works again
-        if hunts > before
-            before := hunts, again.fails := 0, again.rejoins := 0
+        ; every shot or click shows that it works again
+        if hunts + clicks > before
+            before := hunts + clicks, again.fails := 0, again.rejoins := 0
         try
             Recover(id, problem, again)
         catch HuntStop as e {
             message := e.Message
+            break
+        } catch as e {
+            LogRun("Error in line " e.Line ": " e.Message " " e.Extra)
+            message := "Something went wrong: " e.Message
             break
         }
     }
@@ -1403,7 +1685,7 @@ Still(id) {
     if state != "running" or runId != id
         throw HuntEnd("")
     if MaxMinutes > 0 and A_TickCount - startedAt >= MaxMinutes * 60000
-        throw HuntEnd("Time limit reached. Shots: " hunts)
+        throw HuntEnd("Time limit reached. " Tally())
 }
 
 WaitStill(ms, id) {
@@ -1472,7 +1754,7 @@ Recover(id, problem, again) {
         Alert(text ". Joining again in " (wait < 60 ? wait " seconds" : wait // 60 (wait < 120 ? " minute" : " minutes")) "...")
         WaitStill(wait * 1000, id)
         if Rejoin(id) {
-            Alert("Back in the game. The hunt goes on")
+            Alert("Back in the game. Going on")
             return
         }
         text := "Could not get in the game"
@@ -1498,13 +1780,19 @@ BringBack(id) {
 
 ; Closes the Roblox window that was used and opens the game again. True when you are at home in it
 Rejoin(id) {
-    global huntWin, pxPerCount, walkSide
     CloseRoblox(id)
-    Say("Opening the game...")
+    return LoadGame(id)
+}
+
+; Opens Snipe for Animals and waits for it to load. True when you are at home in it
+LoadGame(id) {
+    global huntWin, pxPerCount, walkSide, openFirst
+    Say("Opening Snipe for Animals...")
     try OpenGame()
     catch
         return false
-    start := A_TickCount, good := 0
+    Say("Waiting for the game to load...")
+    start := A_TickCount, good := 0, cleared := false
     while A_TickCount - start < 150000 {
         WaitStill(1000, id)
         if !WinActive(Roblox) {
@@ -1513,11 +1801,15 @@ Rejoin(id) {
                 try WinActivate Roblox
             continue
         }
-        shot := Capture(WinActive(Roblox))
+        ; only once, so you can still bring the menu back to press Stop
+        if !cleared
+            cleared := ClearView(true)
+        if shot := Capture(WinActive(Roblox))
+            shot := ClosePopup(shot, id)
         ; the paw button only shows when the game has loaded
         good := shot and ScreenKind(shot) = "home" and PawButton(shot) ? good + 1 : 0
         if good >= 4 {
-            huntWin := WinActive(Roblox), pxPerCount := 0, walkSide := ""
+            huntWin := WinActive(Roblox), pxPerCount := 0, walkSide := "", openFirst := false
             WatchLog(true)
             return true
         }
@@ -1602,12 +1894,7 @@ LogEvent(line, &number) {
 
 ; The log of the Roblox that joined a game last
 NewestLog() {
-    names := ""
-    loop files EnvGet("LOCALAPPDATA") "\Roblox\logs\*_Player_*.log"
-        if !InStr(A_LoopFileName, "CrashHandler")
-            names .= RegExReplace(A_LoopFileName, "^.*?_(\d+T\d+Z)_.*$", "$1") "|" A_LoopFileFullPath "`n"
-    loop parse Sort(RTrim(names, "`n"), "R"), "`n" {
-        file := SubStr(A_LoopField, InStr(A_LoopField, "|") + 1)
+    for file in PlayerLogs() {
         try {
             if InStr(FileRead(file, "UTF-8"), "! Joining game")
                 return file
@@ -1616,6 +1903,57 @@ NewestLog() {
             break
     }
     return ""
+}
+
+; The logs of Roblox, the newest first
+PlayerLogs() {
+    names := "", files := []
+    loop files EnvGet("LOCALAPPDATA") "\Roblox\logs\*_Player_*.log"
+        if !InStr(A_LoopFileName, "CrashHandler")
+            names .= RegExReplace(A_LoopFileName, "^.*?_(\d+T\d+Z)_.*$", "$1") "|" A_LoopFileFullPath "`n"
+    loop parse Sort(RTrim(names, "`n"), "R"), "`n"
+        if A_LoopField != ""
+            files.Push(SubStr(A_LoopField, InStr(A_LoopField, "|") + 1))
+    return files
+}
+
+; What the Roblox that started last wrote. The small logs of one that only opens another or waits
+; next to the clock don't count
+LastLog() {
+    for file in PlayerLogs() {
+        try {
+            text := FileRead(file, "UTF-8")
+            if InStr(text, "SingleSurfaceApp]") or InStr(text, "! Joining game")
+                return text
+        }
+        if A_Index >= 8
+            break
+    }
+    return ""
+}
+
+; Where the log says Roblox is: "game" = in Snipe for Animals, "other" = in another game,
+; "home" = back in the Roblox menu, "" = it does not say
+PlaceInLog(text) {
+    where := ""
+    loop parse text, "`n", "`r"
+        switch LogEvent(A_LoopField, &number) {
+            case "join": where := RegExMatch(A_LoopField, "\bplace (\d+)", &m) ? (m[1] = PlaceId ? "game" : "other") : ""
+            case "left": where := "home"
+        }
+    return where
+}
+
+; The same, with help from the screen. paw = the paw button of the game shows. That button wins over
+; a log that says another game, as it can only be seen in this one
+WhereIsRoblox(text, paw) {
+    where := PlaceInLog(text)
+    if paw and (where = "other" or where = "")
+        return "game"
+    if where != ""
+        return where
+    ; a Roblox that started and never joined a game is in its menu
+    return InStr(text, "SingleSurfaceApp]") and !InStr(text, "! Joining game") ? "home" : ""
 }
 
 ; The gray box of Roblox itself, with "Disconnected" and an error code. Or 0
@@ -1638,6 +1976,147 @@ DisconnectBox(shot) {
 }
 
 BoxInk(c) => 255 - Max(0, Min(255, Round((Min((c >> 16) & 255, (c >> 8) & 255, c & 255) - 62) * 1.9)))
+; Two windows can cover the game: Roblox asking to add it to your favorites, and the Welcome Back window
+; of the game. A few pixels are enough to see that there is none, so this costs nothing while hunting
+PopupKind(shot) {
+    static white := [[20, 130], [160, 130], [20, 148], [160, 148]]
+    static gray := [[-185, -160], [185, -160], [-185, 165], [185, 165], [0, 139]]
+    cx := shot.w // 2, cy := shot.h // 2, h := shot.h, favorite := true
+    Px(x, y) => Pixel(shot.bits, shot.w, shot.h, x, y)
+    ; "Favorite Item": Roblox draws it in the middle, with the same size in any window
+    for p in white {
+        c := Px(cx + p[1], cy + p[2])
+        if Min((c >> 16) & 255, (c >> 8) & 255, c & 255) < 230 {
+            favorite := false
+            break
+        }
+    }
+    if favorite {
+        for p in gray {
+            c := Px(cx + p[1], cy + p[2])
+            if Abs(((c >> 16) & 255) - 39) > 12 or Abs(((c >> 8) & 255) - 42) > 12 or Abs((c & 255) - 49) > 12
+                favorite := false
+        }
+        if favorite
+            return "favorite"
+    }
+    ; "Welcome Back!": it grows with the height of the window. A pink header over a dark body
+    for side in [-0.3, 0.3] {
+        x := cx + side * h
+        for above in [0.29, 0.27] {
+            c := Px(x, cy - above * h)
+            if ((c >> 16) & 255) - ((c >> 8) & 255) < 60 or (c & 255) - ((c >> 8) & 255) < 80
+                return ""
+        }
+        if Brightest(Px(x, cy + 0.03 * h)) > 95
+            return ""
+    }
+    return "welcome"
+}
+
+; Reads the words of the window and returns where its button is, or 0 when the words are not there
+PopupButton(shot, kind) {
+    cx := shot.w // 2, cy := shot.h // 2, h := shot.h
+    Words(x, y, w, high, size, ink := PaleInk) => StrUpper(ReadPixels(shot, Round(x), Round(y), Round(w), Round(high), size, ink))
+    if kind = "favorite" {
+        ; always No
+        if !InStr(Words(cx - 150, cy - 175, 300, 40, 2), "FAVORITE") or !InStr(Words(cx - 130, cy + 122, 80, 36, 3, BoxInk), "NO")
+            return 0
+        return { x: cx - 91, y: cy + 139 }
+    }
+    if !InStr(Words(cx - 0.24 * h, cy - 0.34 * h, 0.48 * h, 0.11 * h, 1), "WELCOME")
+        return 0
+    ; find the green button by its color. This column is left of its letters
+    x := cx - Round(0.13 * h), top := 0, end := 0, y := cy + Round(0.1 * h)
+    while y < cy + 0.34 * h {
+        c := Pixel(shot.bits, shot.w, shot.h, x, y)
+        if ((c >> 8) & 255) >= 150 and ((c >> 8) & 255) >= ((c >> 16) & 255) and ((c >> 8) & 255) - (c & 255) >= 60
+            top := top ? top : y, end := y
+        else if top and y - end > 6 {
+            if end - top >= 0.06 * h
+                break
+            top := 0, end := 0
+        }
+        y += 3
+    }
+    if end - top < 0.06 * h or end - top > 0.13 * h
+        return 0
+    y := (top + end) // 2
+    ; a small window needs its letters made bigger
+    for size in [1, 2]
+        if InStr(Words(cx - 0.12 * h, y - 0.045 * h, 0.24 * h, 0.09 * h, size, BoxInk), "CLAIM")
+            return { x: cx, y: y }
+    return 0
+}
+
+; Closes one of those windows when there is one and returns a new picture of the screen. It never clicks
+; without having read the words of the window and seen it still there. While the window stays, it waits
+; and tries again a few times, as whoever looked would go on clicking over it
+ClosePopup(shot, id) {
+    global popupAt
+    static tried := 0, gaveUp := false
+    if !(kind := PopupKind(shot)) {
+        gaveUp := false
+        return shot
+    }
+    ; given up on this one before: only one try now and then, so that not every look waits for it
+    if gaveUp and A_TickCount - tried < 700
+        return shot
+    held := [], end := A_TickCount + 3000
+    loop gaveUp ? 1 : 4 {
+        if (wait := 700 - (A_TickCount - tried)) > 0 {
+            WaitStill(wait, id)
+            shot := Again(shot)
+            if !(kind := PopupKind(shot))
+                break
+        }
+        tried := A_TickCount
+        button := PopupButton(shot, kind)
+        ; let go of the walking keys and press them again after it, so whoever held them is still right
+        if button or !gaveUp
+            for key in ["w", "a", "s", "d"]
+                if GetKeyState(key) and !GetKeyState(key, "P") {
+                    held.Push(key)
+                    Send "{" key " up}"
+                }
+        if button and WinActive(Roblox) {
+            ; a last look: without the window the click would land on the game
+            ; It has to be a new picture of the same size, or the place of the button is not right any more
+            last := shot, shot := Again(shot)
+            if shot != last and shot.w = last.w and shot.h = last.h and PopupKind(shot) = kind
+                and ClickAt(shot, button.x * 2560 / shot.w, button.y * 1369 / shot.h) {
+                Say(kind = "favorite" ? "Said No to adding the game to favorites" : "Claimed the money of the Welcome Back window")
+                WaitStill(600, id)
+                ; the next try is counted from here
+                tried := popupAt := A_TickCount
+            }
+        }
+        shot := Again(shot)
+        if !(kind := PopupKind(shot)) or !WinActive(Roblox) or A_TickCount >= end
+            break
+    }
+    ; what was measured before is old, and the time the window was there does not count as being stuck
+    if !gaveUp
+        popupAt := A_TickCount
+    if !PopupKind(shot)
+        gaveUp := false
+    else if !gaveUp and WinActive(Roblox) {
+        gaveUp := true
+        Say("A window is in the way and could not be closed")
+    }
+    ; only in this same run and into Roblox, and F7 cannot come in between the check and the keys. If not,
+    ; the next look takes care of it
+    was := Critical()
+    if state = "running" and runId = id and WinActive(Roblox)
+        for key in held
+            Send "{" key " down}"
+    Critical was
+    return shot
+
+    ; a new picture, or the last one when there is none
+    Again(old) => (hwnd := WinActive(Roblox)) and (new := Capture(hwnd)) ? new : old
+}
+
 PaleInk(c) => ((c >> 16) & 255) > 150 and ((c >> 8) & 255) > 150 and (c & 255) > 150 ? 0 : 255
 
 ; Keeps the computer awake, and lets A_TimeIdlePhysical tell your own mouse and keys from the macro's
@@ -1659,7 +2138,7 @@ Pause2(ms, id) {
     end := A_TickCount + ms
     ; Saves what the last look saw. Done here so it never delays a decision
     if lastShot
-        RecordShot(lastShot, RecordEvery)
+        RecordShot(lastShot, pickRange.Value ? RecordRange : RecordEvery)
     while A_TickCount < end {
         Check(id)
         Sleep Min(20, Max(1, end - A_TickCount))
@@ -1671,8 +2150,8 @@ Look(id) {
     shot := Capture(WinActive(Roblox))
     if !shot
         throw HuntStop("Could not read the Roblox window")
-    global lastShot := shot
-    return shot
+    global lastShot := ClosePopup(shot, id)
+    return lastShot
 }
 
 ; x and y are positions in a 2560 x 1369 window
@@ -1748,6 +2227,7 @@ HasContinue(shot) {
 ; ---- lining up the camera ----
 ; Turns the right mouse button on, moves the mouse, and lets go: that turns the camera
 TurnCamera(dx, dy, id) {
+    global rightHeld := true
     Click "Right Down"
     try {
         Pause2(40, id)
@@ -1758,23 +2238,45 @@ TurnCamera(dx, dy, id) {
             DllCall("Sleep", "uint", 4)
         }
         Pause2(40, id)
-    } finally
+    } finally {
         Click "Right Up"
+        rightHeld := false
+    }
 }
 
 ClickAt(shot, x, y) {
+    mine := runId
     EspClick(x, y)
     DllCall("SetCursorPos", "int", Round(shot.x + x * shot.w / 2560), "int", Round(shot.y + y * shot.h / 1369))
     DllCall("mouse_event", "uint", 1, "int", 1, "int", 0, "uint", 0, "uptr", 0)
     DllCall("mouse_event", "uint", 1, "int", -1, "int", 0, "uint", 0, "uptr", 0)
     Sleep 30
+    ; F7 can come during the wait, and this then goes on afterwards: no click once stopped, also when a
+    ; new start came in between
+    if state != "running" or runId != mine
+        throw HuntEnd("")
+    ; never into another window. The next look takes it as lost focus
+    if !WinActive(Roblox)
+        return false
     Click "Down"
     Sleep ClickHold
     Click "Up"
+    return true
 }
 
-; The red LEAVE button of the shooting range
+; The red LEAVE button of the shooting range. It sits in the middle at the bottom, and its size does not
+; follow the window evenly: it is wider in a 2560 window than in a 1920 one. So it looks two ways, and
+; either one will do: in pixels from the middle and the bottom, or at its place in a 2560 x 1369 window
 AtRange(shot) {
+    n := 0
+    for dx in [-150, -115, 115, 150]
+        for low in [62, 130] {
+            c := Pixel(shot.bits, shot.w, shot.h, shot.w // 2 + dx, shot.h - low)
+            if ((c >> 16) & 255) > 185 and ((c >> 8) & 255) < 150 and (c & 255) < 130 and ((c >> 16) & 255) - ((c >> 8) & 255) > 90
+                n += 1
+        }
+    if n >= 7
+        return true
     n := 0
     for p in [[1090, 1225], [1090, 1310], [1470, 1225], [1470, 1310], [1160, 1210], [1400, 1210]] {
         c := At(shot, p[1], p[2])
@@ -1791,7 +2293,7 @@ LeaveRange(id) {
         if !AtRange(shot)
             return
         Say("Leaving the shooting range...")
-        ClickAt(shot, 1280, 1265)
+        ClickAt(shot, 1280, (shot.h - 96) * 1369 / shot.h)
         Pause2(900, id)
     }
 }
@@ -1906,7 +2408,7 @@ WalkFromAbove(id, landed := false) {
     }
     if line = "gone"
         return true
-    start := A_TickCount, held := landed ? WalkKey : "", lost := 0, best := 1e9, bestAt := start, detour := 0, close := 0, wasBeside := -1
+    start := A_TickCount, held := landed ? WalkKey : "", lostAt := 0, best := 1e9, bestAt := start, detour := 0, close := 0, wasBeside := -1
     try {
         loop {
             shot := Look(id)
@@ -1924,17 +2426,17 @@ WalkFromAbove(id, landed := false) {
             if close {
                 if now - close > 3000
                     close := 0, best := 1e9, bestAt := now
-                Pause2(40, id)
+                Pause2(10, id)
                 continue
             }
             if !(line := FindLine(shot)) {
-                lost += 1
-                if lost > 12
+                lostAt := lostAt ? lostAt : now
+                if now - Max(lostAt, popupAt) > LineLost
                     return false
-                Pause2(60, id)
+                Pause2(10, id)
                 continue
             }
-            lost := 0
+            lostAt := 0
             goal := LineGoal(line)
             dx := goal.x - 64, dy := goal.y - 33.5, away := Sqrt(dx * dx + dy * dy)
             ; the goal moved, so start measuring progress again
@@ -1942,7 +2444,7 @@ WalkFromAbove(id, landed := false) {
                 wasBeside := goal.beside, best := 1e9
             if away < best - 0.7
                 best := away, bestAt := now
-            if now - bestAt > 900 {
+            if now - Max(bestAt, popupAt) > 900 {
                 ; something is in the way: jump, then try around it on either side
                 detour += 1
                 Say(detour = 1 ? "Stuck, jumping" : "Stuck, going around")
@@ -1957,7 +2459,7 @@ WalkFromAbove(id, landed := false) {
             Steer(keysFor[Sector(dx, dy)])
             if away < 5 and !goal.beside
                 close := now
-            Pause2(40, id)
+            Pause2(10, id)
         }
     } finally
         Send "{w up}{a up}{s up}{d up}{Space up}"
@@ -2031,25 +2533,42 @@ WholeLine(shot, line) {
 }
 
 FindOrange(shot, pale) {
+    static cells := [], size := ""
     cell := shot.w / 128, rows := Min(68, Floor(shot.h / cell)), grid := Map(), order := []
-    loop rows - 5 {
-        gy := A_Index + 3
-        loop 128 {
-            gx := A_Index - 1, n := 0
-            ; the buttons on the left and right
-            if (gx < 8 and gy > 21 and gy < 42) or (gx > 110 and gy < 38)
-                continue
-            for p in [[0.5, 0.5], [0.2, 0.2], [0.8, 0.2], [0.2, 0.8], [0.8, 0.8]] {
-                c := NumGet(shot.bits, (Floor((gy + p[2]) * cell) * shot.w + Floor((gx + p[1]) * cell)) * 4, "uint")
-                g := (c >> 8) & 255
-                if pale ? IsLine(c) and ((c >> 16) & 255) - (c & 255) > 100 : ((c >> 16) & 255) > 215 and g > 105 and g < 200 and (c & 255) < 95 and ((c >> 16) & 255) - g > 50 and g - (c & 255) > 55
-                    n += 1
-                else if A_Index = 1 and n = 0 and p[1] = 0.8 and p[2] = 0.2
-                    break
+    ; It looks at five spots in every cell. Those are the same in every picture of this size, so they are
+    ; worked out once: the five places in memory, then the cell
+    if size != shot.w "x" shot.h {
+        size := shot.w "x" shot.h, cells := []
+        loop rows - 5 {
+            gy := A_Index + 3
+            loop 128 {
+                gx := A_Index - 1
+                ; the buttons on the left and right
+                if (gx < 8 and gy > 21 and gy < 42) or (gx > 110 and gy < 38)
+                    continue
+                spots := []
+                for p in [[0.5, 0.5], [0.2, 0.2], [0.8, 0.2], [0.2, 0.8], [0.8, 0.8]]
+                    spots.Push((Floor((gy + p[2]) * cell) * shot.w + Floor((gx + p[1]) * cell)) * 4)
+                spots.Push(gx, gy)
+                cells.Push(spots)
             }
-            if n >= 3
-                grid[gy * 128 + gx] := 0, order.Push([gx, gy])
         }
+    }
+    bits := shot.bits
+    for q in cells {
+        ; three of the five must be orange, and orange has a lot of red. So one of the first three must
+        if (NumGet(bits, q[1], "uint") & 0xFF0000) <= 0xD20000 and (NumGet(bits, q[2], "uint") & 0xFF0000) <= 0xD20000 and (NumGet(bits, q[3], "uint") & 0xFF0000) <= 0xD20000
+            continue
+        n := 0, left := 5
+        loop 5 {
+            c := NumGet(bits, q[A_Index], "uint"), r := (c >> 16) & 255, g := (c >> 8) & 255, left -= 1
+            if r > 210 and (pale ? IsLine(c) and r - (c & 255) > 100 : r > 215 and g > 105 and g < 200 and (c & 255) < 95 and r - g > 50 and g - (c & 255) > 55)
+                n += 1
+            else if n + left < 3
+                break
+        }
+        if n >= 3
+            grid[q[7] * 128 + q[6]] := 0, order.Push([q[6], q[7]])
     }
     best := 0
     for start in order {
@@ -2476,9 +2995,10 @@ FindAndShoot(id) {
     steps := SweepWidth * 2 // SweepStep
     loop MaxSweeps * SweepRows.Length {
         sweep := A_Index
-        phase := ScanText()
+        row := Mod(sweep - 1, SweepRows.Length) + 1
+        phase := ScanText(row)
         Say(phase)
-        py := SweepRows[Mod(sweep - 1, SweepRows.Length) + 1]
+        py := SweepRows[row]
         ; start at the side where the view already is
         side := viewX > 0 ? -1 : 1
         ; the braces matter: without them the else belongs to the loop, and a shot that hit is forgotten
@@ -2565,7 +3085,7 @@ Remember(rank, x, y) {
     return seen[seen.Length]
 }
 
-ScanText() => "Scanning all animals..." (zone ? " (" Zones[zone].name ")" : "")
+ScanText(row := 1) => (row = 1 ? "Scanning all animals..." : "Scanning lower, row " row " of " SweepRows.Length "...") (zone ? " (" Zones[zone].name ")" : "")
 
 ; The rarest animal not tried yet. Of the same rarity, the one that earns most,
 ; and otherwise the one seen last, as it had the least time to walk
@@ -2650,7 +3170,7 @@ FindZone(shot, useName := true) {
 ; Tries hard black and white first, then soft grays, at a few sizes.
 ReadRange(shot) {
     static units := Map("", 1, "K", 1e3, "M", 1e6, "B", 1e9, "T", 1e12, "QA", 1e15)
-    tried := ""
+    tried := "", spare := -1
     ; the last ones have more room around the letters, which helps with numbers like 475B
     for way in [[RedHard, 1300, 52, [3, 2, 4, 5]], [RedHard, 1296, 62, [1]], [RedSoft, 1300, 52, [3, 2, 4, 5]], [RedSoft, 1296, 62, [2, 3, 4]], [RedHard, 1296, 62, [2, 3]]]
         for size in way[4] {
@@ -2658,14 +3178,20 @@ ReadRange(shot) {
             tried .= text " "
             ; behind the number may be a boost, like 15.2B (x1.12)
             text := RegExReplace(RegExReplace(StrReplace(StrReplace(StrUpper(text), "O", "0"), ",", "."), "[IL|]", "1"), "[(\[{<]?X.*$|[(\[{].*$")
-            if RegExMatch(text, "^\D*(\d{1,3}(?:\.\d{1,2})?)(K|M|B|T|QA)$", &m) and m[1] > 0
-                return m[1] * units[m[2]]
+            if RegExMatch(text, "^([-_~' ]*)(\d{1,3}(?:\.\d{1,2})?)(K|M|B|T|QA)$", &m) and m[2] > 0 and !(m[2] ~= "^0\d") {
+                if m[1] = ""
+                    return m[2] * units[m[3]]
+                ; with a letter or a dot in front it is not used at all, as that can be a lost digit, like Q17M
+                ; for 117M. With a stray line in front it is only used if nothing better comes
+                if spare < 0
+                    spare := m[2] * units[m[3]]
+            }
             ; only digits: fine for a short number, but if it is too wide the letter got lost
             if RegExMatch(text, "^\d{1,3}$") and RangeWidth(shot) <= StrLen(text) * 23 + 4
                 return Integer(text)
         }
     LogRun("Range number looked like: " tried)
-    return -1
+    return spare
 }
 
 ; How wide the red number is, in pixels. A digit is about 20, an M 27
@@ -2698,6 +3224,10 @@ ReadPart(shot, x, y, w, h, size, ink) {
 ; The same for a place in pixels of this window
 ReadPixels(shot, x, y, w, h, size, ink) {
     static pad := 20
+    ; Windows refuses bigger pictures: then the letters are made less big, and at last the sides are cut
+    room := OcrLimit() - pad * 2
+    size := Max(1, Min(size, room // Max(w, h)))
+    w := Min(w, room // size), h := Min(h, room // size)
     iw := w * size + pad * 2, ih := h * size + pad * 2, img := Buffer(iw * ih, 255)
     loop h {
         row := A_Index - 1
@@ -2737,7 +3267,8 @@ ReadZoneName(shot) {
 Candidates(rank) {
     list := [], last := zone, first := zone - 1
     if indexZone and (pickMystery.Value or (pickIndex.Value and indexNeed.Length))
-        first := indexZone, last := Min(indexZone + 1, zone ? zone : 99)
+        ; in the index also the zone before, as its animals stand right in front of you
+        first := pickMystery.Value ? indexZone : Max(1, indexZone - 1), last := Min(indexZone + 1, zone ? zone : 99)
     if zone or last != zone
         for a in Animals
             if a.rank = rank and a.zone <= last and a.zone >= first
@@ -2876,10 +3407,18 @@ LogScan(rank) {
 Aim(id, rank) {
     global shotColors
     static ClickDelay := 45, StepTime := 130
-    start := A_TickCount, speed := 0, lastAt := 0, lastX := 0, lastY := viewY, tries := 0, missed := 0
+    start := A_TickCount, speed := 0, lastAt := 0, lastX := 0, lastY := viewY, tries := 0, missed := 0, windows := 0, closed := 0
     while A_TickCount - start < 2500 {
         at := A_TickCount
         shot := Look(id)
+        ; a window was closed during this look. What was measured before it is old, and its time does not count
+        if popupAt >= at {
+            if popupAt != closed and (windows += 1) > 3
+                break
+            closed := popupAt
+            lastAt := 0, speed := 0, tries := 0, missed := 0, start := A_TickCount
+            continue
+        }
         if ScreenKind(shot) != "scope"
             return false
         s := shot.w / 2560
@@ -2911,6 +3450,7 @@ Aim(id, rank) {
         fine := tries < 5 ? 24 : 40
         EspAim(1280 + off, 684 - below + AimBelow, rank)
         if tries >= 2 and Abs(off) <= fine and below >= 22 and below <= 110 {
+            Check(id)    ; F7 or another window can have come in between
             Click "Down"
             Sleep ClickHold
             Click "Up"
@@ -3038,23 +3578,23 @@ FindLabel(shot) {
 LetterBands(shot, x0, y0, w, h, s) {
     bands := [], reach := Round(33 * s), step := Max(2, Floor(5 * s)), y := step // 2, short := 34 * s, span := 140 * s, side := Round(38 * s)
     while y < h {
-        p := shot.bits + ((y0 + y) * shot.w + x0) * 4, x := 0, start := -1, one := -9999, two := -9999, left := w, right := -1
-        while x < w {
-            c := NumGet(p, "uint")
-            if ((c >> 16) & 255) < 100 and ((c >> 8) & 255) < 85 and (c & 255) < 120 {
-                if start >= 0 {
-                    if x - start > short
-                        one := two := -9999
-                    else {
-                        if x - one <= span
-                            left := Min(left, one), right := x
-                        one := two, two := start
-                    }
-                    start := -1
+        p := shot.bits + ((y0 + y) * shot.w + x0) * 4, start := -1, one := -9999, two := -9999, left := w, right := -1
+        loop w {
+            ; not dark: red 100 or more, green 85 or more or blue 120 or more. The first test settles most pixels
+            if (c := NumGet(p, A_Index * 4 - 4, "uint")) & 0x808000 or (c & 0xFF0000) >= 0x640000 or (c & 0xFF00) >= 0x5500 or (c & 255) >= 120 {
+                if start < 0
+                    start := A_Index - 1
+            } else if start >= 0 {
+                x := A_Index - 1
+                if x - start > short
+                    one := two := -9999
+                else {
+                    if x - one <= span
+                        left := Min(left, one), right := x
+                    one := two, two := start
                 }
-            } else if start < 0
-                start := x
-            p += 4, x += 1
+                start := -1
+            }
         }
         if start >= 0 and w - start <= short and w - one <= span
             left := Min(left, one), right := w - 1
@@ -3086,14 +3626,13 @@ LetterLines(shot, x0, y0, w, h, s) {
         }
         x := bands[at][3], end := bands[at][4], p := shot.bits + ((y0 + y) * shot.w + x0 + x) * 4
         row := [], start := -1
-        while x <= end {
-            c := NumGet(p, "uint")
-            if ((c >> 16) & 255) < 100 and ((c >> 8) & 255) < 85 and (c & 255) < 120 {
-                if start >= 0
-                    row.Push([start, x - 1, y, 0]), start := -1
-            } else if start < 0
-                start := x
-            p += 4, x += 1
+        loop end - x + 1 {
+            ; the same test for dark as in LetterBands
+            if (c := NumGet(p, A_Index * 4 - 4, "uint")) & 0x808000 or (c & 0xFF0000) >= 0x640000 or (c & 0xFF00) >= 0x5500 or (c & 255) >= 120 {
+                if start < 0
+                    start := x + A_Index - 1
+            } else if start >= 0
+                row.Push([start, x + A_Index - 2, y, 0]), start := -1
         }
         if start >= 0
             row.Push([start, end, y, 0])
@@ -3242,6 +3781,17 @@ WordDistance(a, b) {
     return row[StrLen(b) + 1]
 }
 
+; The longest side of a picture that Windows text recognition takes
+OcrLimit() {
+    static limit := 0
+    if !limit {
+        factory := WinRt("Windows.Media.Ocr.OcrEngine", "{5BFFA85A-3384-3540-9940-699120D428A8}")
+        ComCall(6, factory, "uint*", &limit)
+        ObjRelease(factory)
+    }
+    return limit
+}
+
 ; Runs Windows text recognition on an 8-bit gray picture. Returns words with their boxes.
 ReadWords(gray, w, h) {
     static engine := 0, bitmaps := 0, buffers := 0
@@ -3306,11 +3856,15 @@ WinRt(name, iid) {
 }
 
 ReleaseKeys() {
-    for key in ["w", "a", "s", "d", "Space"]
+    global rightHeld
+    for key in ["w", "a", "s", "d", "Space", "Escape", "r", "Enter"]
         if GetKeyState(key) and !GetKeyState(key, "P")
             Send "{" key " up}"
-    if GetKeyState("RButton") and !GetKeyState("RButton", "P")
+    ; only when the macro pressed it. Without a mouse hook Windows cannot tell that apart from your finger
+    if rightHeld {
         Click "Right Up"
+        rightHeld := false
+    }
     ReleaseButton()
 }
 
@@ -3319,6 +3873,8 @@ ReleaseKeys() {
 ; through it, and Windows leaves it out of screen captures, so the macro never sees it.
 AddLog(text) {
     static clicksLine := "^x2 clicked"
+    ; going down a row changes the line of the scan instead of adding one
+    static scanLine := "^(Scanning|Looking) (all|lower|for)"
     parts := StrSplit(text, "`n", , 2), head := parts[1], extra := parts.Length > 1 ? parts[2] : ""
     if head = ""
         return
@@ -3326,7 +3882,7 @@ AddLog(text) {
     if InStr(head, "Scanning") != 1
         extra := ""
     last := logLines.Length ? logLines[logLines.Length] : 0
-    if last and (last.head = head or (last.head ~= clicksLine and head ~= clicksLine)) {
+    if last and (last.head = head or (last.head ~= clicksLine and head ~= clicksLine) or (last.head ~= scanLine and head ~= scanLine)) {
         if last.head = head and last.extra = extra
             return
         last.head := head, last.extra := extra, last.changed := A_TickCount
@@ -3337,13 +3893,26 @@ AddLog(text) {
     DrawLog()
 }
 
-; Keeps the box in the corner of Roblox. Hides it when nothing is running or Roblox is not in front
+; F6 hides the boxes and the log, and brings back whatever was on. Hidden means that there is no window
+; at all, as some recorders stop while one is there that they may not capture
+ToggleView() {
+    if state != "running"
+        return
+    global viewOff := !viewOff
+    DrawEsp()
+    PlaceLog()
+    status.Text := viewOff ? "Boxes and log hidden. F6 shows them" : "Boxes and log shown. F6 hides them"
+}
+
+; Keeps the box in the corner of Roblox. Takes it away when nothing is running, Roblox is not in front
+; or F6 hid it
 PlaceLog() {
     global logSpot, logGui, logText
-    hwnd := logBox.Value and state = "running" ? WinActive(Roblox) : 0
+    Critical    ; F6 can come in while the timer is here
+    hwnd := logBox.Value and !viewOff and state = "running" ? WinActive(Roblox) : 0
     if !hwnd {
-        if logSpot != "" and logGui
-            logGui.Hide()
+        if logGui
+            logText := 0, logGui.Destroy(), logGui := 0
         logSpot := ""
         return
     }
@@ -3374,23 +3943,26 @@ PlaceLog() {
 }
 
 DrawLog() {
-    if !logText
+    ; F6 or the timer can take the box away while this runs, so it holds on to it and lets a failure pass
+    if !(out := logText)
         return
-    rows := []
-    for line in logLines {
-        for row in WrapText("[" line.time "] " line.head, logText.chars)
-            rows.Push(row)
-        if line.extra != ""
-            for row in WrapText(line.extra, logText.chars - 11)
-                rows.Push("           " row)
+    try {
+        rows := []
+        for line in logLines {
+            for row in WrapText("[" line.time "] " line.head, out.chars)
+                rows.Push(row)
+            if line.extra != ""
+                for row in WrapText(line.extra, out.chars - 11)
+                    rows.Push("           " row)
+        }
+        text := "", first := Max(1, rows.Length - out.rows + 1)
+        loop rows.Length - first + 1
+            text .= (A_Index = 1 ? "" : "`n") rows[first + A_Index - 1]
+        ; a single & would become an underline
+        text := StrReplace(text, "&", "&&")
+        if out.Text != text
+            out.Text := text
     }
-    text := "", first := Max(1, rows.Length - logText.rows + 1)
-    loop rows.Length - first + 1
-        text .= (A_Index = 1 ? "" : "`n") rows[first + A_Index - 1]
-    ; a single & would become an underline
-    text := StrReplace(text, "&", "&&")
-    if logText.Text != text
-        logText.Text := text
 }
 
 WrapText(text, width) {
@@ -3510,7 +4082,7 @@ DrawEsp() {
     global espGui, espSpot
     static dc := 0, bmp := 0, font := 0, last := "", was := 0, key := 0x030201
     Critical
-    hwnd := advBox.Value and state = "running" ? WinActive(Roblox) : 0
+    hwnd := advBox.Value and !viewOff and state = "running" ? WinActive(Roblox) : 0
     if !hwnd {
         if espGui
             espGui.Destroy(), espGui := 0
@@ -3653,8 +4225,11 @@ EquipBest(id, twice := false) {
     loop 5 {
         shot := Look(id)
         if (panel := FindPanel(shot)) and EquipButton(shot, panel) {
-            ClickAt(shot, panel.x + 347, panel.y + 1022)
+            clicked := ClickAt(shot, panel.x + 347, panel.y + 1022)
             Pause2(900, id)
+            ; a click that never happened must not count, as selling can come right after this
+            if !clicked
+                continue
             if twice {
                 twice := false
                 continue
@@ -3760,11 +4335,14 @@ PanelAt(shot, x) {
     left := 0
     for down in [104, 112] {
         misses := 0, px := x, edge := x
-        while px > 1500 and misses < 5 {
+        while px > 1500 {
             if IsBar(At(shot, px, top + down))
                 edge := px, misses := 0
-            else
-                misses += 1
+            else if (misses += 1) >= 5 {
+                if !(more := PastLetter(shot, edge, top, down))
+                    break
+                px := edge := more, misses := 0
+            }
             px -= 1
         }
         left := Max(left, edge)
@@ -3772,6 +4350,24 @@ PanelAt(shot, x) {
     if left < 1600 or left > 2050
         return 0
     return { x: left - 5, y: top - 6 }
+}
+
+; A letter that hangs down, like the y in "My Animals", leaves a hole in the bar. Returns where the bar
+; goes on after it, or 0 at the black border: there the bar is gone above the letters too
+PastLetter(shot, edge, top, down) {
+    run := 0
+    loop 57 {
+        px := edge - A_Index
+        if !IsBar(At(shot, px, top + 14))
+            return 0
+        run := IsBar(At(shot, px, top + down)) ? run + 1 : 0
+        if run >= 12
+            return px
+        ; the hole itself is no wider than 45
+        if A_Index - run > 45
+            return 0
+    }
+    return 0
 }
 
 IsBar(c) => ((c >> 16) & 255) > 225 and ((c >> 8) & 255) > 155 and ((c >> 8) & 255) < 245 and (c & 255) < 120
@@ -3804,7 +4400,7 @@ ArrowButton(shot, panel) {
     return red >= 6 and !wide
 }
 
-IsRed(c) => ((c >> 16) & 255) > 225 and ((c >> 8) & 255) < 165 and Abs(((c >> 8) & 255) - (c & 255)) < 25
+IsRed(c) => ((c >> 16) & 255) > 225 and ((c >> 8) & 255) < 165 and Abs(((c >> 8) & 255) - (c & 255)) < 32
 
 ; ---------- SELL ----------
 ; Walks to the sell stand, clicks SELL ALL and SURE?, and closes the window.
@@ -3884,25 +4480,35 @@ LeaveStand(id) {
 
 ; Walks to the dashed box in front of the sell stand until the window opens
 WalkToSell(id) {
-    global standAway
     ; where to look when the window stays closed, in cells next to the box. Also steps out and in again
     static around := [[0, 0], [2.5, 0], [-2.5, 0], [0, -2.5], [0, 2], [0, -8], [0, 0], [5, -1], [-5, -1], [8, -1]]
     if WaitForSellWindow(id, 0)
         return true
+    return WalkToSpot(id, SellSpot, around, FindSellWindow, (ms) => WaitForSellWindow(id, ms))
+}
+
+; Walks to a place found from the line, jumping and going around what is in the way, and then tries the
+; places around it. spot(shot, line, &length) gives the place, seen(shot) tells that you are there,
+; arrived(ms) waits that long for it
+WalkToSpot(id, spot, around, seen, arrived) {
+    global standAway
     line := LookDown(id)
     if !IsObject(line)
         return false
-    start := A_TickCount, lost := 0, best := 1e9, bestAt := start, detour := 0, try_ := 1, length := 0
+    start := A_TickCount, lostAt := 0, best := 1e9, bestAt := start, detour := 0, try_ := 1, length := 0
     try {
         loop {
+            ; checked first, as some ways around this loop never get further down
+            if A_TickCount - start > 35000
+                return false
             shot := Look(id)
-            if FindSellWindow(shot) {
+            if seen(shot) {
                 HoldKeys("")
-                if WaitForSellWindow(id, 1000)
+                if arrived(1000)
                     return true
                 continue
             }
-            if ScreenKind(shot) != "home" or A_TickCount - start > 35000
+            if ScreenKind(shot) != "home"
                 return false
             if AtRange(shot) {
                 HoldKeys("")
@@ -3910,19 +4516,27 @@ WalkToSell(id) {
                 continue
             }
             if !(line := FindLine(shot)) {
-                if (lost += 1) > 12
+                lostAt := lostAt ? lostAt : A_TickCount
+                if A_TickCount - Max(lostAt, popupAt) > LineLost
                     return false
-                Pause2(60, id)
+                Pause2(10, id)
                 continue
             }
-            lost := 0
-            goal := SellSpot(shot, line, &length), standAway := goal.away
+            lostAt := 0
+            if !(goal := spot(shot, line, &length)) {
+                ; not sure yet where it is, so stand still and look again
+                bestAt := A_TickCount
+                Pause2(10, id)
+                continue
+            }
+            if goal.HasOwnProp("away")
+                standAway := goal.away
             ; everything is smaller when the camera is further away. The line is 50 cells long at the usual distance
             zoomed := Min(1, length / 50)
             dx := goal.x + around[try_][1] * zoomed - 64, dy := goal.y + around[try_][2] * zoomed - 33.5, away := Sqrt(dx * dx + dy * dy)
             if away < Max(0.8, 1.4 * zoomed) {
                 HoldKeys("")
-                if WaitForSellWindow(id, 900)
+                if arrived(900)
                     return true
                 if (try_ += 1) > around.Length
                     return false
@@ -3931,7 +4545,7 @@ WalkToSell(id) {
             }
             if away < best - 0.7
                 best := away, bestAt := A_TickCount
-            if A_TickCount - bestAt > 900 {
+            if A_TickCount - Max(bestAt, popupAt) > 900 {
                 ; something is in the way: jump, then try around it on either side
                 detour += 1
                 Say(detour = 1 ? "Stuck, jumping" : "Stuck, going around")
@@ -3944,7 +4558,7 @@ WalkToSell(id) {
                 continue
             }
             HoldKeys(KeysToward(dx, dy))
-            Pause2(30, id)
+            Pause2(10, id)
         }
     } finally {
         HoldKeys("")
@@ -3981,6 +4595,15 @@ HoldKeys(keys) {
 ; past the left end of the line, so that end and the length of the line give the place.
 ; length keeps the longest length seen, as part of the line leaves the picture on the way.
 SellSpot(shot, line, &length) {
+    f := LineSides(shot, line, &length)
+    x := f.near.x + (f.sx * SellAlong + f.nx * SellAside) * length, y := f.near.y + (f.sy * SellAlong + f.ny * SellAside) * length
+    Esp("goal", 500, [["ring", x * 20, y * 20, 40, 0, "Sell stand", 0x47E557]])
+    return { x: x, y: y, end: f.near, away: [f.nx, f.ny] }
+}
+
+; The end of the line toward the sell stand (near), which way goes on to it (s) and which way goes from
+; the line to your side of it (n). length keeps the longest length seen
+LineSides(shot, line, &length) {
     ends := TraceLine(shot, line), a := ends[1], b := ends[2]
     long := Max(1, Sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2)), length := Max(length, long)
     ux := (b.x - a.x) / long, uy := (b.y - a.y) / long
@@ -3991,8 +4614,7 @@ SellSpot(shot, line, &length) {
     ; along the line to the stand
     sx := -ny, sy := nx
     near := (b.x - a.x) * sx + (b.y - a.y) * sy > 0 ? b : a
-    Esp("goal", 500, [["ring", (near.x + (sx * SellAlong + nx * SellAside) * length) * 20, (near.y + (sy * SellAlong + ny * SellAside) * length) * 20, 40, 0, "Sell stand", 0x47E557]])
-    return { x: near.x + (sx * SellAlong + nx * SellAside) * length, y: near.y + (sy * SellAlong + ny * SellAside) * length, end: near, away: [nx, ny] }
+    return { near: near, sx: sx, sy: sy, nx: nx, ny: ny }
 }
 
 ; Follows the orange line from its middle to both ends
@@ -5032,7 +5654,7 @@ CheckIndexRange() {
 ; Zooms until the zone is right in front of you. Every zone takes the same part of the zoom bar,
 ; and the name that shows at the top tells whether it is the right one
 ZoomToZone(id, target) {
-    global zoneFloor := target = 1 ? 12 : 0    ; 12 is the green of Farm
+    global zoneFloor := KnownFloor(target)
     static speed := 0.00065    ; part of the zoom bar per ms that W or S is held, corrected while zooming
     Say("Zooming to " Zones[target].name "...")
     ; a little zoom is enough to stand past the first zone, so all the way out
@@ -5064,7 +5686,7 @@ ZoomToZone(id, target) {
         if target = 1 ? now < 0.006 : (name = target or !name) and (Abs(now - goal) < 0.003 or (spot >= target - (sure ? 0.32 : 0) and spot <= target + (sure ? 0.42 : 0.35))) {
             shot := Look(id)
             if target = 1 or borders >= 4 or !BorderBelow(shot) {
-                zoneFloor := target = 1 ? 12 : FloorHue(shot, 905)
+                zoneFloor := KnownFloor(target) || MeasureFloor(shot, target)
                 return true
             }
             ; the floor close by is still the zone before it: a bit further
@@ -5239,15 +5861,19 @@ GroundColors(shot, strong := 0.45) {
     count := Map(), hues := [], all := 0, y := Max(360, Round(790 - viewY * pxPerCount))
     loop 36
         hues.Push(0)
+    columns := []
+    loop 53
+        columns.Push(Round((844 + A_Index * 16) * shot.w / 2560) * 4)
     while y < 1200 {
-        x := 860
-        while x < 1700 {
-            c := At(shot, x, y) & 0xF0F0F0, count[c] := count.Get(c, 0) + 1, all += 1, x += 16
-            if h := HueOf(c, strong)
-                hues[h] += 1
-        }
-        y += 16
+        row := shot.bits + Round(y * shot.h / 1369) * shot.w * 4
+        for column in columns
+            c := NumGet(row, column, "uint") & 0xF0F0F0, count[c] := count.Get(c, 0) + 1
+        all += 53, y += 16
     }
+    ; each color once, as many spots share one
+    for c, n in count
+        if h := HueOf(c, strong)
+            hues[h] += n
     first := 0, second := 0, wide := []
     loop 36
         wide.Push(hues[A_Index] + hues[Mod(A_Index, 36) + 1] + hues[Mod(A_Index + 34, 36) + 1])
@@ -5578,25 +6204,43 @@ VisitBack(id, turn, visited, shot, side) {
     return 0
 }
 
+KnownFloor(z) => z >= 1 and z <= FloorHues.Length ? FloorHues[z] : 0
+
+; For the zones without a measured floor. The floor close to you can still be the one of the zone before,
+; so that one does not count. 0 = cannot tell
+MeasureFloor(shot, target) {
+    if !(near := KnownFloor(target - 1))
+        return FloorHue(shot, 905)
+    for y in [905, 760]
+        if (hue := FloorHue(shot, y)) and HueGap(hue, near) > 1.5
+            return hue
+    return 0
+}
+
 ; How high the floor of this zone ends in the picture, a bit above that, or 0
 FloorEnd(shot) {
-    floor := zoneFloor ? zoneFloor : FloorHue(shot, 905)
-    if !floor
+    floor := zoneFloor ? zoneFloor : FloorHue(shot, 905), near := KnownFloor(indexZone - 1)
+    if !floor or (!zoneFloor and near and HueGap(floor, near) <= 1.5)
         return 0
-    y := 900, gone := 0
+    y := 900, gone := 0, inside := false
     while y > 420 {
-        n := 0, all := 0, x := 1000
+        n := 0, before := 0, all := 0, x := 1000
         while x < 1560 {
             if Abs(x - 1280) > 8 {
                 h := HueOf(At(shot, x, y), 0.3), all += 1
                 if h and HueGap(h, floor) <= 2
                     n += 1
+                else if h and near and HueGap(h, near) <= 2
+                    before += 1
             }
             x += 10
         }
         ; the crosshair hides a few rows
         if Abs(y - 684) > 8 {
-            gone := n < all * 0.3 ? gone + 1 : 0
+            ; the floor of the zone before lies in front of this one, so it is not the end. Past the start
+            ; of this zone, green is bushes and the like
+            inside := inside or n >= all * 0.3
+            gone := n + (inside ? 0 : before) < all * 0.3 ? gone + 1 : 0
             if gone >= 3
                 return y - 10
         }
@@ -5671,11 +6315,23 @@ NearThing(shot, x, y, reach, high := 0, label := 0) {
     return best
 }
 
+; Like FloorUnder. here = its feet were seen on the floor of this zone while it walked. That settles a
+; doubt, as long as no other floor shows under it
+StandsOn(shot, label, here) {
+    floor := FloorUnder(shot, label, &another)
+    return !floor and here and zoneFloor and !another ? 1 : floor
+}
+
 ; true when the floor next to this animal's feet has another color than in the zone you hunt in
-OnOtherFloor(shot, label) {
+OnOtherFloor(shot, label) => FloorUnder(shot, label) = -1
+
+; Whose floor the animal under this word stands on: 1 = this zone, -1 = another one, 0 = cannot tell
+; another = set when a different floor shows next to it
+FloorUnder(shot, label, &another := false) {
+    another := false
     if !zoneFloor
-        return false
-    x := label.x * 2560 / shot.w, y := label.y * 1369 / shot.h, other := 0
+        return 0
+    x := label.x * 2560 / shot.w, y := label.y * 1369 / shot.h, other := 0, doubt := 0
     if !(q := NearThing(shot, x, y + 80, 130, 0, label))
         ; too small or too hidden to outline. For the mystery hunt, look right under the word, as a far one is small
         q := pickMystery.Value ? { x: x, y: y + 45, w: 70, h: 70 } : { x: x, y: y + 140, w: 200, h: 220 }
@@ -5701,11 +6357,19 @@ OnOtherFloor(shot, label) {
         ; a tree or a wall may be on one side of it
         if near < all * 0.6
             continue
-        if HueGap(best, zoneFloor) <= (pickMystery.Value or indexZone = 1 ? 2 : 3)
-            return false
-        other += 1
+        ; lead = how much closer it is to the floor of the zone before or after than to this one
+        gap := HueGap(best, zoneFloor), lead := -36, far := gap > (pickMystery.Value or indexZone = 1 ? 2 : 3)
+        for z in [indexZone - 1, indexZone + 1]
+            if KnownFloor(z)
+                lead := Max(lead, gap - HueGap(best, KnownFloor(z)))
+        if !far and lead < 0
+            return 1
+        if far or lead >= 1.5
+            other += 1, another := true
+        else
+            doubt += 1
     }
-    return other > 0
+    return other and !doubt ? -1 : 0
 }
 
 ; Like Aim, but follows the animal itself. The label only shows while the crosshair is on the
@@ -5713,11 +6377,18 @@ OnOtherFloor(shot, label) {
 AimThing(id, rank, label, seenAt, atX, atY) {
     global shotColors
     static ClickDelay := 45
-    start := A_TickCount, speed := 0, tries := 0, missed := 0, blind := 0, high := 0
+    start := A_TickCount, speed := 0, tries := 0, missed := 0, blind := 0, high := 0, windows := 0, closed := 0
     ; positions in the field, whatever way the scope points. seen = when it was there
     x := atX, y := atY, lastAt := seenAt, track := []
     while A_TickCount - start < 3500 {
         at := A_TickCount, shot := Look(id)
+        if popupAt >= at {
+            if popupAt != closed and (windows += 1) > 3
+                break
+            closed := popupAt
+            track := [], speed := 0, tries := 0, missed := 0, blind := 0, lastAt := A_TickCount, start := A_TickCount
+            continue
+        }
         if ScreenKind(shot) != "scope"
             return false
         s := shot.w / 2560, baseX := viewX * pxPerCount - 1280, baseY := viewY * pxPerCount - 684
@@ -5777,6 +6448,7 @@ AimThing(id, rank, label, seenAt, atX, atY) {
         if tries >= 2 and Abs(off) <= fineX and Abs(offY) <= fineY {
             ; the label proves that nothing is in the way
             if label {
+                Check(id)
                 Click "Down"
                 Sleep ClickHold
                 Click "Up"
@@ -5803,9 +6475,10 @@ AimThing(id, rank, label, seenAt, atX, atY) {
 FindForIndex(id) {
     global seen := [], phase, viewX, viewY
     ; the first zone is right below you, even when zoomed out all the way
-    rows := indexZone = 1 ? [330, 430] : [80, 160, 250]
-    steps := SweepWidth * 2 // SweepStep, phase := "Looking for " (pickMystery.Value ? "any animal" : JoinNames(indexNeed)) " (" Zones[indexZone].name ")"
-    rounds := MaxSweeps * rows.Length * 2, rare := false
+    rows := indexZone = 1 ? [330, 430] : [80, 160, 250, 340]
+    steps := SweepWidth * 2 // SweepStep, what := "for " (pickMystery.Value ? "any animal" : JoinNames(indexNeed)) " (" Zones[indexZone].name ")"
+    ; how many sweeps before it gives up, and after how many it gets less picky
+    rounds := indexZone = 1 ? 100 : 152, perTurn := indexZone = 1 ? 2 : 3, rare := false
     for a in Animals
         rare := rare or (!pickMystery.Value and NeedsAnimal(a) and a.rank >= 12 and Zones[a.zone].name = "Subzero")
     loop {
@@ -5821,17 +6494,19 @@ FindForIndex(id) {
                 viewX := 0, viewY := 0, visited := []
             }
         }
-        py := rows[Mod(sweep - 1, rows.Length) + 1]
+        row := Mod(sweep - 1, rows.Length) + 1, py := rows[row], turn := (sweep - 1) // perTurn + 1
+        phase := "Looking " (row = 1 ? "" : "lower (row " row " of " rows.Length ") ") what
+        Say(phase)
         if sweep = 1
-            Say(phase), visited := []
-        if rank := VisitMoving(id, (sweep - 1) // rows.Length + 1)
+            visited := []
+        if rank := VisitMoving(id, turn)
             return Max(0, rank)
-        if rank := VisitThings(id, (sweep - 1) // rows.Length + 1, visited)
+        if rank := VisitThings(id, turn, visited)
             return Max(0, rank)
         side := viewX > 0 ? -1 : 1
         loop steps + 1 {
             ViewTo(side * (-SweepWidth + (A_Index - 1) * SweepStep), py, id)
-            if rank := LookForIndex(id, (sweep - 1) // rows.Length + 1)
+            if rank := LookForIndex(id, turn)
                 return Max(0, rank)
         }
         if Mod(sweep, rows.Length) = 0
@@ -5843,28 +6518,63 @@ FindForIndex(id) {
 ; The missing animal this one looks like, or "". Labels also show through trees and walls, and
 ; then nothing under it looks like any animal, so it is left alone. The longer it takes, the
 ; more doubt is fine, as the colors are never exact
-IndexPick(animal, turn) {
+IndexPick(animal, turn, floor := 0) {
+    ; floor = whose floor it stands on, as FloorUnder says
+    home := Map(), missed := Map(), votes := Map(), before := 0, another := 0, need := 0, pictured := 0
+    blind := false    ; a missing one of this rarity has no colors to compare with
+    for a in Candidates(animal.rank)
+        home[a.name] := a.zone
+    for name in indexNeed
+        missed[name] := true, blind := blind or (home.Has(name) and NoLooks.Has(name))
+    for n, p in animal.votes {
+        p /= animal.looks, at := home.Get(n, indexZone)
+        if !missed.Has(n)
+            another := Max(another, p)
+        else
+            need := Max(need, p)
+        if at < indexZone {
+            ; the zone before only counts when it clearly is one of its animals, so keep it apart
+            if RealLooks.Has(n)
+                before := Max(before, p)
+            else
+                pictured := Max(pictured, p)
+        ; on the floor of this zone it is not one of the next zone. Only while it is picky, as later on a
+        ; missing one that just scores low would be taken for it
+        } else if !(floor = 1 and turn <= 2 and at > indexZone) {
+            votes[n] := p
+        }
+    }
+    ; an animal of the zone before, with colors from the game, looks like it the way only itself does
+    ; Without colors of the missing one that never ends, so after a while the floor may overrule it
+    if before >= KnownLike and before > need + 0.03 and !(blind and turn >= 6 and floor != -1)
+        return ""
+    ; one of the zone before that is only known from a picture counts too while the floor does not rule it
+    ; out, when it looks much more like it
+    if floor != 1 and !blind and turn < 6 and pictured > need + 0.1
+        return ""
+    ; on a floor of another zone it also has to look like the missing one. At every turn where the floor of
+    ; this zone is known for sure, and for a while where it was only measured just now
+    if floor = -1 and another > need + 0.1 and !blind and (KnownFloor(indexZone) or turn < 6)
+        return ""
+    if floor = 1 and pick := LastOneLeft(animal, votes, missed)
+        return pick
     ; a missing one it has never seen: take what does not look like the others of that rarity
     new := "", like := 0
-    for n, p in animal.votes {
-        missing := false
-        for wanted in indexNeed
-            missing := missing or wanted = n
-        if missing and NoLooks.Has(n)
-            new := n
-        else if !missing
-            like := Max(like, p / animal.looks - (turn > 2 and !RealLooks.Has(n) ? 0.35 : 0))
+    for n, p in votes {
+        if missed.Has(n) {
+            if NoLooks.Has(n)
+                new := n
+        } else
+            like := Max(like, p - (turn > 2 and !RealLooks.Has(n) ? 0.35 : 0))
     }
     if new != "" and like < 0.72
         return new
     top := 0, other := 0, need := 0, name := ""
-    for n, p in animal.votes {
-        p /= animal.looks, top := Max(top, p), missing := false
-        for wanted in indexNeed
-            missing := missing or wanted = n
+    for n, p in votes {
+        top := Max(top, p)
         ; an animal it only knows from a picture may look different here. If it keeps losing to one of
         ; those, it is worth a shot: then it learns how that one really looks
-        if !missing
+        if !missed.Has(n)
             other := Max(other, turn > 2 and !RealLooks.Has(n) ? p - 0.35 : p)
         else if p > need
             need := p, name := n
@@ -5876,6 +6586,33 @@ IndexPick(animal, turn) {
     if need >= 0.93 and RealLooks.Has(name) and need - other >= -0.04
         return name
     return need - other >= (turn = 1 ? 0.03 : turn < 4 ? 0 : turn < 8 ? -0.04 : -0.1) ? name : ""
+}
+
+; The missing animal of this rarity that is left once the others are ruled out, or "". Only for one that
+; stands on the floor of this zone, as then it is one of the animals that live here
+LastOneLeft(animal, votes, missed) {
+    name := "", best := 0, known := 0, others := 0, plain := ""
+    for a in Candidates(animal.rank) {
+        if a.zone != indexZone
+            continue
+        p := votes.Get(a.name, 0)
+        if !missed.Has(a.name) {
+            others += 1
+            ; a picture from the menu says too little to rule one out, and one that looks like itself is it
+            if !RealLooks.Has(a.name) or p >= KnownLike
+                return ""
+            known := Max(known, p)
+        } else if !RealLooks.Has(a.name) and (name = "" or p > best)
+            name := a.name, best := p
+        if missed.Has(a.name) and NoLooks.Has(a.name)
+            plain := a.name
+    }
+    ; everything of this rarity here is missing, so whatever it is, it is new. It still takes a second look
+    ; and some likeness, as words show through trees too. Without colors there is nothing to compare
+    if !others
+        return animal.looks >= 2 and best >= 0.5 ? name : plain
+    ; it takes a second look, and it has to look a bit like the missing one
+    return animal.looks >= 2 and best >= 0.5 and best >= known - 0.15 ? name : ""
 }
 
 ; Returns the rarity it shot, 0 to keep looking, or -1 when the scope closed
@@ -5897,29 +6634,48 @@ LookForIndex(id, turn, top := "") {
     here := top != "" and Abs(label.y * 1369 / shot.h - 684 + viewY * pxPerCount - top + 14) < 40
     if pickMystery.Value {
         ; anything goes, as long as it stands in the area. Not forever, in case the floor was misread
-        if turn < 6 and !here and OnOtherFloor(shot, label)
+        if turn < 6 and OnOtherFloor(shot, label)
             return 0
         LogRun("Going for the first one: " RankNames[rank])
         return AimThing(id, rank, label, seenAt, atX, atY) ? rank : 0
     }
     animal := Remember(rank, viewX + Round((label.x - shot.w / 2) / s / pxPerCount), viewY)
+    floor := StandsOn(shot, label, here)
     ; take a few looks when it is not sure which one it is
     loop 3 {
         if animal.looks < 6
             Recognize(shot, label, animal)
-        if (pick := IndexPick(animal, turn)) or A_Index = 3
+        if (pick := IndexPick(animal, turn, floor)) or A_Index = 3
             break
         Pause2(60, id)
         shot := Look(id), label := FindLabel(shot)
         if !label or label.rank != rank
             break
         seenAt := A_TickCount, atX := viewX * pxPerCount + label.x / s - 1280
+        if here or floor != 1
+            floor := StandsOn(shot, label, here)
     }
     Say(phase "`nSaw: " ListText(seen))
     if !pick
         return 0
+    ; it is the one that is missing, but the floor is hard to read: look again before letting it go or not
+    was := floor
+    loop 2 {
+        ; nothing to read it against when the floor of the zone is not known
+        if floor or !zoneFloor
+            break
+        Pause2(60, id)
+        shot := Look(id), now := FindLabel(shot)
+        if !now or now.rank != rank
+            break
+        label := now, floor := StandsOn(shot, label, here)
+        seenAt := A_TickCount, atX := viewX * pxPerCount + label.x / s - 1280
+    }
+    ; with the floor known now, another one can be the better guess
+    if floor != was and !(pick := IndexPick(animal, turn, floor))
+        return 0
     ; animals of the zone before it can look the same. Not forever, in case the floor was misread
-    if turn < 6 and !here and OnOtherFloor(shot, label) {
+    if turn < 6 and floor = -1 {
         LogRun("Looks like " pick ", but it stands in another zone")
         return 0
     }
