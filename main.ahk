@@ -81,7 +81,7 @@ sinceEquip := 0        ; shots since the best animals were last equipped
 equipFails := 0
 sinceSell := 0         ; shots since the backpack was last sold
 sellFails := 0
-indexZone := 0         ; Index hunt: the zone it is filling now
+indexZone := 0         ; Index hunt: the zone it is filling now. Mystery hunt: the area you picked
 zoneFloor := 0         ; the hue of the floor in the zone it is hunting in, 0 = not known
 indexNeed := []        ; the animals still missing in it
 indexCheck := true     ; look in the index before the next shot
@@ -147,9 +147,10 @@ stopBtn.Enabled := false
 status := MenuPart("text", "all", 220, 396, 530, 56, "Ready", { size: 13 })
 
 ; --- macro page
-pickHunt := MenuPart("mode", "macro", 206, 16, 180, 64, "Hunt animals", { under: "bg", note: "Shoots the rarest", click: (*) => PickMacro(pickHunt) })
-pickIndex := MenuPart("mode", "macro", 395, 16, 180, 64, "Index hunt", { under: "bg", note: "Fills your index", click: (*) => PickMacro(pickIndex) })
-pickRange := MenuPart("mode", "macro", 584, 16, 180, 64, "Shooting range", { under: "bg", note: "Clicks the purple x2", click: (*) => PickMacro(pickRange) })
+pickHunt := MenuPart("mode", "macro", 206, 16, 135, 64, "Hunt animals", { under: "bg", note: "Shoots the rarest", click: (*) => PickMacro(pickHunt) })
+pickIndex := MenuPart("mode", "macro", 347, 16, 120, 64, "Index hunt", { under: "bg", note: "Fills your index", click: (*) => PickMacro(pickIndex) })
+pickMystery := MenuPart("mode", "macro", 473, 16, 138, 64, "Mystery hunt", { under: "bg", note: "Farms one area", click: (*) => PickMacro(pickMystery) })
+pickRange := MenuPart("mode", "macro", 617, 16, 147, 64, "Shooting range", { under: "bg", note: "Clicks purple x2", click: (*) => PickMacro(pickRange) })
 pickHunt.Value := 1
 allBtn := MenuPart("button", "rarity", 622, 100, 60, 28, "All", { size: 12, click: (*) => SetAllRanks(1) })
 noneBtn := MenuPart("button", "rarity", 690, 100, 60, 28, "None", { size: 12, click: (*) => SetAllRanks(0) })
@@ -174,6 +175,17 @@ if !IsInteger(sight) {
         sight += 2
 }
 sightList.Value := Max(1, Min(sightNames.Length, Integer(sight)))    ; the last one follows your zone
+; not a rarity you can tick, but the word above a mystery animal
+RankNames.Push("Mystery"), RankColors.Push([0xE9E9F2, 0x6B6B78])
+; the areas of the mystery hunt
+areaBtns := []
+for i, z in Zones {
+    if i > 20
+        break
+    areaBtns.Push(MenuPart("area", "mystery", 218 + Mod(i - 1, 5) * 108, 132 + (i - 1) // 5 * 34, 102, 29, z.name, { click: PickArea }))
+}
+areaInfo := MenuPart("text", "mystery", 220, 316, 196, 52, "", { size: 13 })
+PickArea(areaBtns[Max(1, Min(areaBtns.Length, ZoneNumber(IniRead(SettingsFile, "Mystery", "Area", ""))))], false)
 equipBox := MenuPart("check", "hunt", 446, 290, 142, 26, "Equip best every", { plain: true, click: Flip })
 equipBox.Value := IniRead(SettingsFile, "Equip", "On", 1)
 equipLess := MenuPart("button", "hunt", 446, 322, 28, 36, "-", { size: 17, click: (*) => StepCount(equipEdit, -1) })
@@ -193,7 +205,7 @@ indexInfo := MenuPart("text", "index", 220, 316, 196, 52, "Press Start to read i
 themeBtns := []
 for i, name in ThemeNames
     themeBtns.Push(MenuPart("theme", "settings", 410 + (i - 1) * 174, 20, 166, 36, name, { click: PickTheme }))
-recoverBox := MenuPart("switch", "settings", 220, 71, 530, 42, "Reconnect on disconnect", { note: "Rejoins, and starts over when stuck. Only works for Hunt animals and Index hunt", click: Flip })
+recoverBox := MenuPart("switch", "settings", 220, 71, 530, 42, "Reconnect on disconnect", { note: "Rejoins, and starts over when stuck. Works for everything except Shooting range", click: Flip })
 recoverBox.Value := IniRead(SettingsFile, "Hunt", "KeepGoing", 1)
 logBox := MenuPart("switch", "settings", 220, 113, 530, 42, "Show the log on Roblox", { note: "A gray box in the bottom right corner, only while a macro is running", click: (part, *) => (Flip(part), PlaceLog()) })
 logBox.Value := IniRead(SettingsFile, "Log", "Show", 1)
@@ -269,6 +281,9 @@ SetState(newState, message) {
     pickRange.Enabled := idle
     pickHunt.Enabled := idle
     pickIndex.Enabled := idle
+    pickMystery.Enabled := idle
+    for btn in areaBtns
+        btn.Enabled := idle
     for box in rankBoxes
         box.Enabled := idle
     for item in [allBtn, noneBtn, sightList, equipBox, equipLess, equipEdit, equipMore, sellBox, sellLess, sellEdit, sellMore]
@@ -329,11 +344,11 @@ StartMacro() {
     startedAt := A_TickCount
     recDir := "", recFiles := [], recCount := 0, recAt := 0, lastShot := 0, walkSide := ""
     huntWin := WinExist(Roblox)
-    indexZone := 0, indexNeed := [], indexCheck := true, indexDone := Map(), indexShots := 0
+    indexZone := pickMystery.Value ? PickedArea() : 0, indexNeed := [], indexCheck := true, indexDone := Map(), indexShots := 0
     if !pickRange.Value {
         WatchLog(true)
         StayAwake(true)
-        SetState("running", pickIndex.Value ? "Starting the index hunt..." : "Starting the hunt...")
+        SetState("running", pickIndex.Value ? "Starting the index hunt..." : pickMystery.Value ? "Starting the mystery hunt..." : "Starting the hunt...")
         if covered
             AddLog("Menu minimized. F7 stops the macro")
         SetTimer Hunt, -400
@@ -431,10 +446,13 @@ class MenuPart {
                 art.Write(this.label, 16, 0, w - 20, h, 14, this.val ? c.text : c.dim, this.val)
             case "mode":
                 art.Box(0, 0, w, h, 10, fade(this.hover and this.on ? MixColor(c.card, c.text, 0.06) : c.card), fade(this.val ? c.accent : c.line), this.val ? 2 : 1)
-                art.Dot(24, h / 2, 9, fade(this.val ? c.accent : c.dim))
-                art.Dot(24, h / 2, this.val ? 4 : 7.5, fade(this.val ? 0xFFFFFF : c.card))
-                art.Write(this.label, 44, 11, w - 50, 22, 15, fade(c.text), true)
-                art.Write(this.more.note, 44, 33, w - 50, 20, 12, fade(c.dim))
+                art.Dot(18, h / 2, 8, fade(this.val ? c.accent : c.dim))
+                art.Dot(18, h / 2, this.val ? 3.5 : 6.5, fade(this.val ? 0xFFFFFF : c.card))
+                art.Write(this.label, 33, 11, w - 35, 22, 14, fade(c.text), true)
+                art.Write(this.more.note, 33, 33, w - 35, 20, 12, fade(c.dim))
+            case "area":
+                art.Box(0, 0, w, h, 8, fade(field), this.val ? fade(c.accent) : "", 2)
+                art.Write(this.label, 0, 0, w, h, 13, fade(this.val ? c.text : c.dim), this.val, 1)
             case "check":
                 color := this.Has("color") ? this.more.color : c.accent, x := 0
                 if !this.Has("plain") {
@@ -594,7 +612,10 @@ DrawBackdrop() {
         art.Box(206, 250, 558, 124, 10, c.card), art.Box(220, 304, 400, 36, 8, c.field)
     } else if !pickRange.Value {
         art.Box(206, 92, 558, 178, 10, c.card), art.Box(206, 282, 220, 92, 10, c.card)
-        if pickHunt.Value {
+        if pickMystery.Value {
+            art.Write("Area to farm", 220, 102, 200, 24, 14, c.text, true), art.Write("Shoots any animal in it, as fast as it can", 400, 102, 350, 24, 12, c.dim, false, 2)
+            art.Write("Your area", 220, 291, 200, 24, 14, c.text, true)
+        } else if pickHunt.Value {
             art.Write("Rarities it may shoot", 220, 102, 300, 24, 14, c.text, true)
             art.Write("Shoot right away if it is", 220, 291, 200, 24, 14, c.text, true)
         } else {
@@ -648,7 +669,7 @@ ShowPage(name) {
 ; Shows what belongs to this page. The hunting settings are only there when hunting is picked
 ShowHuntParts() {
     hunting := page = "macro" and !pickRange.Value
-    shows(part) => part.page = "all" or part.page = page or (hunting and (part.page = "hunt" or part.page = (pickIndex.Value ? "index" : "rarity")))
+    shows(part) => part.page = "all" or part.page = page or (hunting and (part.page = "hunt" or part.page = (pickIndex.Value ? "index" : pickMystery.Value ? "mystery" : "rarity")))
     DrawBackdrop()
     for part in parts
         if !shows(part)
@@ -667,8 +688,42 @@ ShowHuntParts() {
 }
 
 PickMacro(choice) {
-    pickRange.Value := choice = pickRange, pickHunt.Value := choice = pickHunt, pickIndex.Value := choice = pickIndex
+    pickRange.Value := choice = pickRange, pickHunt.Value := choice = pickHunt, pickIndex.Value := choice = pickIndex, pickMystery.Value := choice = pickMystery
     ShowHuntParts()
+}
+
+PickArea(part, save := true) {
+    for i, btn in areaBtns
+        if btn.val := btn = part
+            areaInfo.Text := Zones[i].name "`n" (Zones[i].range ? "Needs " ShortNumber(Zones[i].range) " range" : "Always open")
+    if !save
+        return
+    for btn in areaBtns
+        btn.Draw()
+    IniWrite part.label, SettingsFile, "Mystery", "Area"
+}
+
+; Which area is picked in the menu
+PickedArea() {
+    for i, btn in areaBtns
+        if btn.val
+            return i
+    return 1
+}
+
+ZoneNumber(name) {
+    for i, z in Zones
+        if z.name = name
+            return i
+    return 1
+}
+
+; 2500000 is 2.5M
+ShortNumber(n) {
+    for unit in [["T", 1e12], ["B", 1e9], ["M", 1e6], ["K", 1e3]]
+        if n >= unit[2]
+            return RegExReplace(Format("{:.1f}", n / unit[2]), "\.0$") unit[1]
+    return n
 }
 
 PickTheme(part) {
@@ -995,11 +1050,11 @@ HuntRounds(id) {
             CloseAnimals(id)
             Say("Walking to the line...")
             ReachLine(id)
-            WaitForScope(id, pickIndex.Value and indexZone and indexNeed.Length)
+            WaitForScope(id, pickMystery.Value or (pickIndex.Value and indexZone and indexNeed.Length))
             viewX := 0, viewY := 0
         }
         ; if you start it inside the scope the index is not known yet, so the first shot is a normal one
-        indexing := pickIndex.Value and indexZone and indexNeed.Length
+        indexing := pickMystery.Value or (pickIndex.Value and indexZone and indexNeed.Length)
         if indexing and GoToIndexZone(id)
             rank := FindForIndex(id)
         else {
@@ -1031,10 +1086,10 @@ HuntRounds(id) {
         if rank {
             LogScan(rank)
             hunts += 1, sinceEquip += 1, sinceSell += 1
-            Say("Shot " (RankNames[rank] ~= "^[AEIU]" ? "an " : "a ") RankNames[rank] ". Total shots: " hunts "`nSaw: " ListText(seen))
+            Say("Shot " (RankNames[rank] ~= "^[AEIU]" ? "an " : "a ") RankNames[rank] ". Total shots: " hunts (seen.Length ? "`nSaw: " ListText(seen) : ""))
             caught := "", indexShots += 1
             FinishCatch(id)
-            if indexing
+            if indexing and !pickMystery.Value
                 IndexCaught()
         }
     }
@@ -2144,7 +2199,7 @@ FindAndShoot(id) {
 
 ; The rarest you can get here: the best of your zone that is ticked
 TopRank() {
-    rank := zone ? Zones[zone].best : RankNames.Length
+    rank := zone ? Zones[zone].best : rankBoxes.Length
     while rank > 1 and !rankBoxes[rank].Value
         rank -= 1
     return rank
@@ -2367,7 +2422,7 @@ ReadZoneName(shot) {
 ; An index hunt stands at the start of another zone, so it sees that one and the one behind it
 Candidates(rank) {
     list := [], last := zone, first := zone - 1
-    if pickIndex.Value and indexZone and indexNeed.Length
+    if indexZone and (pickMystery.Value or (pickIndex.Value and indexNeed.Length))
         first := indexZone, last := Min(indexZone + 1, zone ? zone : 99)
     if zone or last != zone
         for a in Animals
@@ -2640,6 +2695,9 @@ FindLabel(shot) {
             if rank
                 break
         }
+        ; only the mystery hunt goes after mystery animals
+        if rank > rankBoxes.Length and !pickMystery.Value
+            rank := 0
         ; A misread word must also have the right width, or RANGE from the max range sign passes for RARE
         if rank and !InStr(RankNames[rank], text) and KnownWidths.Has(rank) and Abs(line.x1 - line.x0 - KnownWidths[rank]) > 8
             rank := 0
@@ -3062,7 +3120,7 @@ EspItems(w, h) {
             keys .= (keys = "" ? "" : " + ") StrUpper(key)
     static places := Map("scope", "in the scope", "home", "home", "movie", "catch movie", "dark", "dark screen")
     text := pickRange.Value ? "Looking for x2" : "Sees: " places.Get(nowSees, "nothing yet")
-    if nowSees = "scope" and !pickRange.Value and (at := pickIndex.Value and indexZone ? indexZone : zone)
+    if nowSees = "scope" and !pickRange.Value and (at := !pickHunt.Value and indexZone ? indexZone : zone)
         text .= "  |  " Zones[at].name
     items.Push(["text", w // 2, Round(8 * ky), 0, 0, text (keys = "" ? "" : "  |  Keys: " keys), 0xFFFFFF])
     return items
@@ -4420,15 +4478,18 @@ ZoomSpan() {
 
 CheckIndexRange() {
     if zone and indexZone > zone
-        throw HuntEnd("Index finished up to your range. The next zone is " Zones[indexZone].name)
+        throw HuntEnd(pickMystery.Value ? "Your range is too short for " Zones[indexZone].name ". It needs " ShortNumber(Zones[indexZone].range) : "Index finished up to your range. The next zone is " Zones[indexZone].name)
 }
 
 ; Zooms until the zone is right in front of you. Every zone takes the same part of the zoom bar,
 ; and the name that shows at the top tells whether it is the right one
 ZoomToZone(id, target) {
-    global zoneFloor := 0
+    global zoneFloor := target = 1 ? 12 : 0    ; 12 is the green of Farm
     static speed := 0.00065    ; part of the zoom bar per ms that W or S is held, corrected while zooming
     Say("Zooming to " Zones[target].name "...")
+    ; a little zoom is enough to stand past the first zone, so all the way out
+    if target = 1
+        ZoomStep(id, false, 600, false)
     ; off = how much the names say the bar is wrong, in zones
     span := ZoomSpan(), off := 0, hold := 0, wheel := false, idle := 0, borders := 0
     loop 45 {
@@ -4448,10 +4509,10 @@ ZoomToZone(id, target) {
             off -= spot - name - 0.55, spot := name + 0.55
         ; the start of the zone is best, further in you are past the first animals
         goal := target = 1 ? 0 : Max(0, Min(1, (target + 0.15 - 2 - off) / span))
-        if target = 1 ? now < 0.02 : (name = target or !name) and (Abs(now - goal) < 0.003 or (spot >= target and spot <= target + 0.35)) {
+        if target = 1 ? now < 0.006 : (name = target or !name) and (Abs(now - goal) < 0.003 or (spot >= target and spot <= target + 0.35)) {
             shot := Look(id)
             if target = 1 or borders >= 4 or !BorderBelow(shot) {
-                zoneFloor := FloorHue(shot, 905)
+                zoneFloor := target = 1 ? 12 : FloorHue(shot, 905)
                 return true
             }
             ; the floor close by is still the zone before it: a bit further
@@ -4543,6 +4604,8 @@ SteadyZoom(id, &name) {
 
 ; Is something of this rarity still missing?
 NeedsRank(rank) {
+    if rank > rankBoxes.Length
+        return true
     for a in Animals
         if a.zone = indexZone and a.rank = rank and NeedsAnimal(a)
             return true
@@ -4550,6 +4613,9 @@ NeedsRank(rank) {
 }
 
 NeedsAnimal(a) {
+    ; the mystery hunt takes everything that lives there
+    if a.zone = indexZone and pickMystery.Value
+        return true
     if a.zone = indexZone
         for name in indexNeed
             if name = a.name
@@ -4877,6 +4943,14 @@ LooksNeeded(shot, thing) {
             if sum > best
                 best := sum, thing.name := a.name
         }
+    ; a mystery animal in the field is a black shape, and black has no color
+    if pickMystery.Value and best < 0.5 {
+        black := true
+        for v in colors
+            black := black and !v
+        if black
+            best := 0.55, thing.name := "Mystery?"
+    }
     return best
 }
 
@@ -4899,7 +4973,8 @@ OnOtherFloor(shot, label) {
         return false
     x := label.x * 2560 / shot.w, y := label.y * 1369 / shot.h, other := 0
     if !(q := NearThing(shot, x, y + 80, 130, 0, label))
-        q := { x: x, y: y + 140, w: 200, h: 220 }
+        ; too small or too hidden to outline. For the mystery hunt, look right under the word, as a far one is small
+        q := pickMystery.Value ? { x: x, y: y + 45, w: 70, h: 70 } : { x: x, y: y + 140, w: 200, h: 220 }
     for side in [-1, 1] {
         hues := [], all := 0, best := 1
         loop 36
@@ -4922,7 +4997,7 @@ OnOtherFloor(shot, label) {
         ; a tree or a wall may be on one side of it
         if near < all * 0.6
             continue
-        if HueGap(best, zoneFloor) <= 3
+        if HueGap(best, zoneFloor) <= (pickMystery.Value or indexZone = 1 ? 2 : 3)
             return false
         other += 1
     }
@@ -5004,10 +5079,10 @@ FindForIndex(id) {
     global seen := [], phase, viewX, viewY
     ; the first zone is right below you, even when zoomed out all the way
     rows := indexZone = 1 ? [330, 430] : [80, 160, 250]
-    steps := SweepWidth * 2 // SweepStep, phase := "Looking for " JoinNames(indexNeed) " (" Zones[indexZone].name ")"
+    steps := SweepWidth * 2 // SweepStep, phase := "Looking for " (pickMystery.Value ? "any animal" : JoinNames(indexNeed)) " (" Zones[indexZone].name ")"
     rounds := MaxSweeps * rows.Length * 2, rare := false
     for a in Animals
-        rare := rare or (NeedsAnimal(a) and a.rank >= 12 and Zones[a.zone].name = "Subzero")
+        rare := rare or (!pickMystery.Value and NeedsAnimal(a) and a.rank >= 12 and Zones[a.zone].name = "Subzero")
     loop {
         sweep := A_Index
         if sweep > rounds {
@@ -5035,7 +5110,7 @@ FindForIndex(id) {
         if Mod(sweep, rows.Length) = 0
             seen := []
     }
-    throw HuntStop("Did not find " JoinNames(indexNeed) " in " Zones[indexZone].name)
+    throw HuntStop("Did not find " (pickMystery.Value ? "any animal" : JoinNames(indexNeed)) " in " Zones[indexZone].name)
 }
 
 ; The missing animal this one looks like, or "". Labels also show through trees and walls, and
@@ -5090,6 +5165,13 @@ LookForIndex(id, turn) {
         return 0
     rank := label.rank, s := shot.w / 2560
     seenAt := A_TickCount, atX := viewX * pxPerCount + label.x / s - 1280, atY := viewY * pxPerCount + label.y * 1369 / shot.h - 684 + 50
+    if pickMystery.Value {
+        ; anything goes, as long as it stands in the area. Not forever, in case the floor was misread
+        if turn < 6 and OnOtherFloor(shot, label)
+            return 0
+        LogRun("Going for the first one: " RankNames[rank])
+        return AimThing(id, rank, label, seenAt, atX, atY) ? rank : 0
+    }
     animal := Remember(rank, viewX + Round((label.x - shot.w / 2) / s / pxPerCount), viewY)
     ; take a few looks when it is not sure which one it is
     loop 3 {
@@ -5147,7 +5229,7 @@ OpenRun() {
             try DirDelete old[A_Index], true
     recDir := "runs\run-" FormatTime(, "yyyyMMdd-HHmmss")
     DirCreate A_ScriptDir "\" recDir
-    LogRun((pickHunt.Value ? "Hunt" : pickIndex.Value ? "Index hunt" : "Shooting range") ", shoot right away: " sightList.Text)
+    LogRun(pickHunt.Value ? "Hunt, shoot right away: " sightList.Text : pickIndex.Value ? "Index hunt" : pickMystery.Value ? "Mystery hunt: " Zones[indexZone].name : "Shooting range")
 }
 
 ; Writes a message to the log of this run, unless it is the same as the last one

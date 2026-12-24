@@ -10,6 +10,8 @@ A macro that plays the Roblox game **Snipe for Animals** for you. It watches you
 
 **Index hunt** fills in your Animal Index. It checks which zone you haven't finished, hunts the animals you're missing there and claims the reward when you're done.
 
+**Mystery hunt** farms one area for Mystery animals. You pick the area, and it shoots the first animal it finds there, over and over.
+
 **Shooting range** clicks the purple x2 bubbles for you.
 
 You can also have it:
