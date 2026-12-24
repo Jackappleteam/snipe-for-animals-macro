@@ -23,7 +23,7 @@ You can also have it:
 ## Getting started
 
 1. Install [AutoHotkey v2](https://www.autohotkey.com/).
-2. Click the green **Code** button up top, hit **Download ZIP** and extract it. Keep the files together, the macro needs them.
+2. Download the [latest release](https://github.com/jackappleteam/snipe-for-animals-macro/releases/latest) and extract the zip. Keep the files together, the macro needs them.
 3. Join Snipe for Animals and maximize Roblox.
 4. Open `snipe-macros.ahk`, pick what you want it to do and press **F7**.
 
