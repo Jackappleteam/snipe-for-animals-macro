@@ -1355,8 +1355,8 @@ HuntRounds(id) {
             FinishCatch(id)
             if indexing and !pickMystery.Value
                 IndexCaught()
-            else if FillsMystery() and (rank > rankBoxes.Length or indexShots >= 10)
-                indexCheck := true    ; got a mystery animal, or now and then to be sure
+            else if FillsMystery()
+                indexCheck := true    ; the scope doesn't always say that it is a mystery animal, so look after every shot
         }
     }
 }
