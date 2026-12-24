@@ -1831,7 +1831,7 @@ IsSky(c) => (c & 255) > 190 and (c & 255) - ((c >> 16) & 255) > 90 and ((c >> 8)
 ; Points the scope straight at the field. The MAX RANGE sign stands in the middle of it,
 ; so that shows how far off the scope is. Without the sign it goes by the sky.
 AlignScope(id) {
-    global viewX, viewY
+    global viewX, viewY, zone
     ; back to where the scope was before the last sweep
     if viewX or viewY {
         MoveMouseBy(-viewX, -viewY, id)
@@ -1859,6 +1859,15 @@ AlignScope(id) {
         }
         ; no sign: an animal may be in front of it. About a fifth of the scope is sky when it is straight
         sky := ScopeSky(shot)
+        ; Subzero, but its name and range could not be read. Going by the sky would point at the floor there
+        if sky > 0.3 and IceWallEdge(shot) >= 500 {
+            for i, z in Zones
+                if z.name = "Subzero"
+                    zone := i
+            LogRun("This is Subzero, going by its ice wall")
+            AlignToIce(id)
+            break
+        }
         if sky > 0.3 {
             LogRun("Lining up the scope: too high, " Round(sky * 100) "% sky")
             MoveMouseBy(0, Round(Min(700, (sky - 0.21) * 968) / pxPerCount), id)
