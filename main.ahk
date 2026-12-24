@@ -80,10 +80,6 @@ nowSees := ""          ; which screen the macro thinks it is on
 phase := ""            ; what the hunt is doing now
 lastShot := 0          ; the last picture the hunt looked at
 viewOff := false       ; F6 hid the boxes and the log. Not saved: your settings stay as they are
-spawn := 0             ; a rare animal that was announced and not looked for yet
-spawnTold := []        ; the announcements of the last minute
-chased := 0            ; the announced one that was just shot at, to try once more after a miss
-aimedAt := 0           ; when it last aimed at an animal
 popupAt := 0           ; when a window that got in the way was last closed
 runId := 0
 hookQueue := []        ; lines waiting to be sent to Discord
@@ -104,7 +100,6 @@ indexDone := Map()     ; finished zones whose reward was looked at in this run
 indexShots := 0        ; shots since it last looked in the index
 unlocked := 0          ; Mystery hunt: how many animals the index said you have
 rangeNow := 0          ; your range as last read in the scope, 0 = not read
-realZone := 0          ; the deepest zone by a range number that was really read since the start or a rejoin
 shotColors := 0        ; colors and rarity of the animal that was just shot
 caught := ""           ; name of the animal that was just caught
 needReset := false     ; reset the character before the next walk, as it got stuck
@@ -196,8 +191,6 @@ for rank, name in RankNames {
     box.Value := IniRead(SettingsFile, "Rarities", name, 1)
     rankBoxes.Push(box)
 }
-rareBox := MenuPart("check", "rarity", 440, 101, 172, 26, "Go for rare spawns", { plain: true, click: Flip })
-rareBox.Value := IniRead(SettingsFile, "Hunt", "RareSpawns", 1)
 sightNames := ["Anything ticked"]
 for rank, name in RankNames
     if rank > 1
@@ -313,7 +306,6 @@ SaveChoices() {
     IniWrite recBox.Value, SettingsFile, "Record", "Video"
     IniWrite logBox.Value, SettingsFile, "Log", "Show"
     IniWrite advBox.Value, SettingsFile, "Advanced", "On"
-    IniWrite rareBox.Value, SettingsFile, "Hunt", "RareSpawns"
     IniWrite equipBox.Value, SettingsFile, "Equip", "On"
     IniWrite ShotCount(equipEdit), SettingsFile, "Equip", "Every"
     IniWrite sellBox.Value, SettingsFile, "Sell", "On"
@@ -343,7 +335,7 @@ SetState(newState, message) {
         btn.Enabled := idle
     for box in rankBoxes
         box.Enabled := idle
-    for item in [allBtn, noneBtn, rareBox, sightList, equipBox, equipLess, equipEdit, equipMore, sellBox, sellLess, sellEdit, sellMore]
+    for item in [allBtn, noneBtn, sightList, equipBox, equipLess, equipEdit, equipMore, sellBox, sellLess, sellEdit, sellMore]
         item.Enabled := idle
     stopBtn.Enabled := !idle
     status.Text := message
@@ -389,7 +381,7 @@ StartMacro() {
 }
 
 BeginMacro() {
-    global chased, spawnTold, realZone, viewOff, spawn, clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots, unlocked, openFirst, needReset
+    global viewOff, clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots, unlocked, openFirst, needReset
     if pickHunt.Value and !AnyAllowed() {
         status.Text := "Tick at least one rarity first"
         return
@@ -415,7 +407,7 @@ BeginMacro() {
     }
     openFirst := open
     needReset := false
-    spawn := 0, chased := 0, spawnTold := [], realZone := 0, viewOff := false
+    viewOff := false
     clicks := 0
     hunts := 0, sinceEquip := 0, equipFails := 0, sinceSell := 0, sellFails := 0
     runId += 1
@@ -1249,244 +1241,6 @@ JsonText(text) {
     return out
 }
 
-; ---------- RARE SPAWNS ----------
-; Now and then the game writes at the top "An Eternal Antenna Elk is spawning in Alien Planet!"
-
-; Looks for that line about once a second, never while aiming, and only reads words when the pixels
-; look like a long line of white letters. One that was read in full is not read again for a while
-WatchSpawn(shot) {
-    static next := 0, quiet := 0
-    if A_TickCount < next or A_TickCount - aimedAt < 1000
-        return
-    next := A_TickCount + 1000
-    ; reading the announcement is extra, so it never stops the hunt
-    try {
-        if A_TickCount < quiet {
-            if !SpawnRows(shot)    ; gone
-                quiet := 0
-            return
-        }
-        if found := ReadSpawn(shot) {
-            SpawnSeen(found)
-            if found.rank and found.animal != ""
-                quiet := A_TickCount + 10000
-        }
-    } catch as e
-        LogRun("Could not look for a rare spawn: " e.Message)
-}
-
-; The first and last row near the top with letters on both sides of the middle, or 0. Letters are
-; white with a black edge
-SpawnRows(shot) {
-    h := shot.h, cx := shot.w // 2, half := Round(h * 0.42), reach := Max(3, Round(h / 250))
-    first := 0, last := 0, y := Round(h * 0.03)
-    Dark(x) => Brightest(Pixel(shot.bits, shot.w, shot.h, x, y)) < 70
-    while y <= h * 0.1 {
-        left := 0, right := 0, x := cx - half
-        while x < cx + half {
-            c := Pixel(shot.bits, shot.w, shot.h, x, y)
-            if Min((c >> 16) & 255, (c >> 8) & 255, c & 255) >= 200 and (Dark(x - reach) or Dark(x + reach))
-                if x < cx
-                    left += 1
-                else
-                    right += 1
-            x += 3
-        }
-        if left >= 10 and right >= 10
-            first := first ? first : y, last := y
-        y += Max(3, Round(h * 0.006))
-    }
-    return first ? [first, last] : 0
-}
-
-; { rank, animal, zone } when that line is up, or 0
-ReadSpawn(shot) {
-    if !(rows := SpawnRows(shot))
-        return 0
-    h := shot.h, x := Max(0, shot.w // 2 - Round(h * 0.5)), w := Min(shot.w - x, h)
-    ; close around the letters first, as the bigger "SHOOT AN ANIMAL!" starts right under them. A smaller
-    ; window can need a bit more room
-    for way in [[0.01, 0.014, h < 900 ? 2 : 1], [0.018, 0.022, 2]] {
-        y := rows[1] - Round(h * way[1]), high := rows[2] - y + Round(h * way[2])
-        text := ReadPixels(shot, x, y, w, high, way[3], SpawnInk)
-        if found := ParseSpawn(text)
-            return found
-        ; the name and the zone have their own colors, and some are too dark for that
-        if InStr(StrUpper(text), "SPAWN") {
-            if found := ParseSpawn(ReadPixels(shot, x, y, w, high, way[3], ColorInk))
-                return found
-        } else if StrLen(text) < 12    ; not a long line, so not that one
-            break
-    }
-    return 0
-}
-
-; also keeps the pale colored words
-SpawnInk(c) => 255 - Max(0, Min(255, Round((Min((c >> 16) & 255, (c >> 8) & 255, c & 255) - 40) * 1.5)))
-ColorInk(c) => Brightest(c) >= 140 and !IsSky(c) ? 0 : 255
-
-; The words come in with no spaces and some letters wrong, so they are compared with the names of
-; the animals and the zones. It takes "spawning" and one of the two
-ParseSpawn(text) {
-    text := RegExReplace(StrReplace(StrReplace(StrReplace(StrUpper(text), "0", "O"), "1", "I"), "|", "I"), "[^A-Z]")
-    at := 0, off := 3
-    loop StrLen(text) - 7
-        if (d := WordDistance(SubStr(text, A_Index, 8), "SPAWNING")) < off
-            off := d, at := A_Index
-    if !at
-        return 0
-    head := RegExReplace(SubStr(text, 1, at - 1), "[IL]S$")    ; "... is"
-    tail := RegExReplace(SubStr(text, at + 8), "^G?[IL]N")     ; "in ..."
-    ; "Ascended Ice Shark": the rarity and the name together, and only of an animal that lives there. The name
-    ; alone can be a part of another one, like Shark
-    place := NameAt(tail, Zones, false), full := [], which := []
-    for i, a in Animals
-        if (!place or a.zone = place) and a.rank <= rankBoxes.Length
-            full.Push(RankNames[a.rank] a.name), which.Push(i)
-    if at := NameAt(head, full, true)
-        return { rank: Animals[which[at]].rank, animal: Animals[which[at]].name, zone: Animals[which[at]].zone }
-    if !place
-        return 0
-    ; only the rarity then, after "A" or "An". The A can be lost
-    rank := NameAt(RegExReplace(head, "^.*?AN?(?=[A-Z]{4})"), RankNames, false) or NameAt(head, RankNames, false)
-    return { rank: rank > rankBoxes.Length ? 0 : rank, animal: "", zone: place }
-}
-
-; Which of these names the text ends with (atEnd) or starts with, a few wrong letters counted in. 0 = none
-NameAt(text, names, atEnd) {
-    best := 0, off := 1, size := 0
-    for i, item in names {
-        name := RegExReplace(StrUpper(IsObject(item) ? item.name : item), "[^A-Z]"), n := StrLen(name)
-        ; a letter or two of something else can be in the way
-        for skip in [0, 1, 2]
-            for len in [n - 1, n, n + 1] {
-                d := WordDistance(atEnd ? SubStr(SubStr(text, 1, StrLen(text) - skip), -len) : SubStr(text, 1 + skip, len), name)
-                if d <= n // 5 and (d / n < off or (d / n = off and n > size))
-                    off := d / n, size := n, best := i
-            }
-    }
-    return best
-}
-
-; Says it once, and in Hunt animals remembers it so the next scan goes there. A later read of the same one
-; can fill in what was missing. One that cannot be gone after never replaces one that can
-SpawnSeen(found) {
-    global spawn, spawnTold
-    now := A_TickCount, old := 0
-    while spawnTold.Length and now - spawnTold[1].at >= 60000
-        spawnTold.RemoveAt(1)
-    for t in spawnTold
-        if t.zone = found.zone and (t.rank = found.rank or !t.rank or !found.rank) and (t.animal = found.animal or t.animal = "" or found.animal = "")
-            old := t
-    if old {
-        old.rank := old.rank ? old.rank : found.rank
-        old.animal := old.animal != "" ? old.animal : found.animal
-        if spawn and spawn.seen = old
-            spawn.animal := old.animal
-    } else {
-        old := { rank: found.rank, animal: found.animal, zone: found.zone, at: now, done: false }
-        spawnTold.Push(old)
-        Alert("Rare spawn: " (old.rank ? RankNames[old.rank] " " : "") (old.animal = "" ? "animal" : old.animal) " in " Zones[old.zone].name)
-    }
-    if old.done or !pickHunt.Value or !rareBox.Value or !old.rank or !rankBoxes[old.rank].Value
-        return
-    old.done := true
-    if realZone and old.zone > realZone
-        Say("The " SpawnName(old) " is out of range: " Zones[old.zone].name " needs " ShortNumber(Zones[old.zone].range))
-    else
-        spawn := { rank: old.rank, animal: old.animal, zone: old.zone, at: now, seen: old, end: 0, again: false }
-}
-
-SpawnName(rare) => RankNames[rare.rank] (rare.animal = "" ? "" : " " rare.animal)
-
-; Goes to the zone of the announced animal and looks for it for about a minute. Returns the rarity it
-; shot, -1 when the scope closed, or "" to go on hunting as before
-ChaseSpawn(id) {
-    global spawn, chased, zone, zoneFloor
-    rare := spawn, spawn := 0
-    ; the minute starts once, also when it comes back after a miss
-    if (rare.end ? A_TickCount >= rare.end : A_TickCount - rare.at > 90000) or !rankBoxes[rare.rank].Value
-        return ""
-    name := SpawnName(rare)
-    ; the last zone you were in says too little about how far you can get
-    if !realZone {
-        Say("Not going for the " name ": range unknown")
-        return ""
-    }
-    if rare.zone > realZone {
-        Say("The " name " is out of range: " Zones[rare.zone].name " needs " ShortNumber(Zones[rare.zone].range))
-        return ""
-    }
-    deep := zone, floor := zoneFloor, x := viewX, y := viewY, got := ""
-    rare.end := rare.end ? rare.end : A_TickCount + 60000
-    try {
-        ; the floor and the zoom are read looking straight ahead
-        ViewTo(0, 0, id)
-        if ZoomToZone(id, rare.zone) {
-            ; so the words are read against the animals that live there
-            zone := rare.zone
-            got := SearchSpawn(id, rare, name)
-        }
-    } finally
-        zone := deep, zoneFloor := floor
-    if got != "" {
-        if got > 0
-            chased := rare
-        return got
-    }
-    Say("Did not find the " name ". Back to hunting")
-    MoveMouseBy(x - viewX, y - viewY, id)
-    ZoomToMax(id)
-    return ""
-}
-
-; Sweeps over the zone until the time is up, and only shoots a word of this rarity
-SearchSpawn(id, rare, name) {
-    global phase := "Looking for the " name
-    Say(phase "...")
-    rows := zone = 1 ? [330, 430] : SweepRows
-    steps := SweepWidth * 2 // SweepStep
-    loop {
-        for py in rows {
-            side := viewX > 0 ? -1 : 1
-            loop steps + 1 {
-                if A_TickCount >= rare.end
-                    return ""
-                ViewTo(side * (-SweepWidth + (A_Index - 1) * SweepStep), py, id)
-                Pause2(SettleTime, id)
-                shot := Look(id)
-                if ScreenKind(shot) != "scope" {
-                    if !InScope(id)
-                        return -1
-                    continue
-                }
-                label := FindLabel(shot)
-                if label and label.rank = rare.rank and !OtherSpecies(shot, label, rare.animal) and Aim(id, rare.rank)
-                    return rare.rank
-            }
-        }
-    }
-}
-
-; true when the animal under this word is clearly not the announced one. Only asked where more than one
-; kind of this rarity lives, and in doubt it is shot
-OtherSpecies(shot, label, wanted) {
-    if wanted = "" or NoLooks.Has(wanted)
-        return false
-    kinds := Map()
-    for a in Animals
-        if a.zone = zone and a.rank = label.rank
-            kinds[a.name] := true
-    if kinds.Count < 2
-        return false
-    animal := { rank: label.rank, looks: 0, votes: Map() }
-    Recognize(shot, label, animal)
-    if !(best := Guess(animal)) or best.name = wanted
-        return false
-    ; colors from a menu picture say less
-    return animal.votes[best.name] - animal.votes.Get(wanted, 0) >= (RealLooks.Has(wanted) ? 0.1 : 0.2)
-}
-
 ; ---------- SHOOTING RANGE ----------
 ; Clicks every purple x2 bubble, and walks into your shooting range whenever you are not in it
 RangeRounds(id) {
@@ -1807,7 +1561,7 @@ Hunt() {
 }
 
 HuntRounds(id) {
-    global spawn, chased, hunts, viewX, viewY, pxPerCount, sinceEquip, equipFails, sinceSell, sellFails, indexCheck, indexShots, caught
+    global hunts, viewX, viewY, pxPerCount, sinceEquip, equipFails, sinceSell, sellFails, indexCheck, indexShots, caught
     landed := false    ; straight from a catch, so it is known which way the line is
     loop {
         if !InScope(id) {
@@ -1877,10 +1631,6 @@ HuntRounds(id) {
         }
         if rank and !ShotHit(id) {
             Say("Missed. Trying again...")
-            ; the announced one can still be there: once more, within the same minute
-            if chased and !spawn and !chased.again and A_TickCount < chased.end
-                chased.again := true, spawn := chased
-            chased := 0
             continue
         }
         if rank {
@@ -2036,7 +1786,6 @@ Rejoin(id) {
 
 ; Opens Snipe for Animals and waits for it to load. True when you are at home in it
 LoadGame(id) {
-    global realZone := 0    ; it can be another account after joining again
     global huntWin, pxPerCount, walkSide, openFirst
     Say("Opening Snipe for Animals...")
     try OpenGame()
@@ -2402,7 +2151,6 @@ Look(id) {
     if !shot
         throw HuntStop("Could not read the Roblox window")
     global lastShot := ClosePopup(shot, id)
-    WatchSpawn(lastShot)
     return lastShot
 }
 
@@ -3243,13 +2991,10 @@ ScanMoving(id, py, least) {
 }
 
 FindAndShoot(id) {
-    global seen := [], phase, chased := 0
+    global seen := [], phase
     steps := SweepWidth * 2 // SweepStep
     loop MaxSweeps * SweepRows.Length {
         sweep := A_Index
-        ; a rare one was announced: there first, then on with the scan
-        if spawn and (rank := ChaseSpawn(id)) != ""
-            return Max(0, rank)
         row := Mod(sweep - 1, SweepRows.Length) + 1
         phase := ScanText(row)
         Say(phase)
@@ -3415,10 +3160,8 @@ FindZone(shot, useName := true) {
     }
     before := zone
     for i, z in Zones
-        if range >= z.range {
+        if range >= z.range
             zone := i
-            global realZone := i
-        }
     if zone != before
         IniWrite zone, SettingsFile, "Hunt", "LastZone"
 }
@@ -3662,11 +3405,11 @@ LogScan(rank) {
 ; Points at the animal and shoots. Animals keep walking, so it measures how fast this one
 ; goes and aims at where it will be when the shot goes off.
 Aim(id, rank) {
-    global shotColors, aimedAt
+    global shotColors
     static ClickDelay := 45, StepTime := 130
     start := A_TickCount, speed := 0, lastAt := 0, lastX := 0, lastY := viewY, tries := 0, missed := 0, windows := 0, closed := 0
     while A_TickCount - start < 2500 {
-        at := aimedAt := A_TickCount
+        at := A_TickCount
         shot := Look(id)
         ; a window was closed during this look. What was measured before it is old, and its time does not count
         if popupAt >= at {
@@ -6632,13 +6375,13 @@ FloorUnder(shot, label, &another := false) {
 ; Like Aim, but follows the animal itself. The label only shows while the crosshair is on the
 ; animal, and a small one walks out from under it before the first shot
 AimThing(id, rank, label, seenAt, atX, atY) {
-    global shotColors, aimedAt
+    global shotColors
     static ClickDelay := 45
     start := A_TickCount, speed := 0, tries := 0, missed := 0, blind := 0, high := 0, windows := 0, closed := 0
     ; positions in the field, whatever way the scope points. seen = when it was there
     x := atX, y := atY, lastAt := seenAt, track := []
     while A_TickCount - start < 3500 {
-        at := aimedAt := A_TickCount, shot := Look(id)
+        at := A_TickCount, shot := Look(id)
         if popupAt >= at {
             if popupAt != closed and (windows += 1) > 3
                 break

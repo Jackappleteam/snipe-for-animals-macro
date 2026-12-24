@@ -6,7 +6,7 @@ A macro that plays the Roblox game **Snipe for Animals** for you. It watches you
 
 ## What it can do
 
-**Hunt animals** is the main one. It walks up to the line, zooms in, finds the rarest animal it can and shoots it, then does it all again. You choose which rarities it's allowed to shoot. When the game announces that a rare animal is spawning and you ticked its rarity, it goes to that zone and looks for it for about a minute, if your range reaches that far (that's **Go for rare spawns**, on by default). In the other macros it only tells you about it.
+**Hunt animals** is the main one. It walks up to the line, zooms in, finds the rarest animal it can and shoots it, then does it all again. You choose which rarities it's allowed to shoot.
 
 **Index hunt** fills in your Animal Index. It checks which zone you haven't finished, hunts the animals you're missing there and claims the reward when you're done.
 
