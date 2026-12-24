@@ -22,10 +22,10 @@ WalkKey    := "s"      ; key that walks to the line from where you land after a 
 WalkMax    := 45000    ; ms to walk before giving up
 LineLost   := 2000     ; ms without seeing the line, while walking to it, before giving up
 AfterCatch := 500      ; ms to wait at home before the next hunt
-MaxSweeps  := 25       ; give up after this many scans without a good animal
+MaxSweeps  := 13       ; give up after this many scans of all the rows without a good animal
 SweepWidth := 560      ; how far left and right to look, in pixels
 SweepStep  := 70       ; pixels between looks
-SweepRows  := [60, 150] ; how far down to look, in pixels
+SweepRows  := [60, 150, 240, 330] ; how far down to look, in pixels: far first, then nearer
 SettleTime := 60       ; ms to wait after moving the scope
 AimBelow   := 60       ; pixels below the label to aim at
 PlaceId    := "134649509355224"    ; Snipe for Animals, to join it again
@@ -77,6 +77,7 @@ espList := Map()       ; what it draws, by kind
 nowSees := ""          ; which screen the macro thinks it is on
 phase := ""            ; what the hunt is doing now
 lastShot := 0          ; the last picture the hunt looked at
+popupAt := 0           ; when a window that got in the way was last closed
 runId := 0
 hookQueue := []        ; lines waiting to be sent to Discord
 hookRequest := 0       ; the message on its way now
@@ -88,6 +89,8 @@ sinceSell := 0         ; shots since the backpack was last sold
 sellFails := 0
 indexZone := 0         ; Index hunt: the zone it is filling now. Mystery hunt: the area you picked
 zoneFloor := 0         ; the hue of the floor in the zone it is hunting in, 0 = not known
+FloorHues := [12, 9, 6.5]    ; the floors of Farm, Forest and Savanna, measured in the game
+KnownLike := 0.85            ; an animal with colors from the game is this much like itself or more
 indexNeed := []        ; the animals still missing in it
 indexCheck := true     ; look in the index before the next shot
 indexDone := Map()     ; finished zones whose reward was looked at in this run
@@ -1656,7 +1659,8 @@ LoadGame(id) {
         ; only once, so you can still bring the menu back to press Stop
         if !cleared
             cleared := ClearView(true)
-        shot := Capture(WinActive(Roblox))
+        if shot := Capture(WinActive(Roblox))
+            shot := ClosePopup(shot, id)
         ; the paw button only shows when the game has loaded
         good := shot and ScreenKind(shot) = "home" and PawButton(shot) ? good + 1 : 0
         if good >= 4 {
@@ -1827,6 +1831,107 @@ DisconnectBox(shot) {
 }
 
 BoxInk(c) => 255 - Max(0, Min(255, Round((Min((c >> 16) & 255, (c >> 8) & 255, c & 255) - 62) * 1.9)))
+; Two windows can cover the game: Roblox asking to add it to your favorites, and the Welcome Back window
+; of the game. A few pixels are enough to see that there is none, so this costs nothing while hunting
+PopupKind(shot) {
+    static white := [[20, 130], [160, 130], [20, 148], [160, 148]]
+    static gray := [[-185, -160], [185, -160], [-185, 165], [185, 165], [0, 139]]
+    cx := shot.w // 2, cy := shot.h // 2, h := shot.h, favorite := true
+    Px(x, y) => Pixel(shot.bits, shot.w, shot.h, x, y)
+    ; "Favorite Item": Roblox draws it in the middle, with the same size in any window
+    for p in white {
+        c := Px(cx + p[1], cy + p[2])
+        if Min((c >> 16) & 255, (c >> 8) & 255, c & 255) < 230 {
+            favorite := false
+            break
+        }
+    }
+    if favorite {
+        for p in gray {
+            c := Px(cx + p[1], cy + p[2])
+            if Abs(((c >> 16) & 255) - 39) > 12 or Abs(((c >> 8) & 255) - 42) > 12 or Abs((c & 255) - 49) > 12
+                return ""
+        }
+        return "favorite"
+    }
+    ; "Welcome Back!": it grows with the height of the window. A pink header over a dark body
+    for side in [-0.3, 0.3] {
+        x := cx + side * h
+        for above in [0.29, 0.27] {
+            c := Px(x, cy - above * h)
+            if ((c >> 16) & 255) - ((c >> 8) & 255) < 60 or (c & 255) - ((c >> 8) & 255) < 80
+                return ""
+        }
+        if Brightest(Px(x, cy + 0.03 * h)) > 95
+            return ""
+    }
+    return "welcome"
+}
+
+; Reads the words of the window and returns where its button is, or 0 when the words are not there
+PopupButton(shot, kind) {
+    cx := shot.w // 2, cy := shot.h // 2, h := shot.h
+    Words(x, y, w, high, size, ink := PaleInk) => StrUpper(ReadPixels(shot, Round(x), Round(y), Round(w), Round(high), size, ink))
+    if kind = "favorite" {
+        ; always No
+        if !InStr(Words(cx - 150, cy - 175, 300, 40, 2), "FAVORITE") or !InStr(Words(cx - 130, cy + 122, 80, 36, 3, BoxInk), "NO")
+            return 0
+        return { x: cx - 91, y: cy + 139 }
+    }
+    if !InStr(Words(cx - 0.24 * h, cy - 0.34 * h, 0.48 * h, 0.11 * h, 1), "WELCOME")
+        return 0
+    ; find the green button by its color. This column is left of its letters
+    x := cx - Round(0.13 * h), top := 0, end := 0, y := cy + Round(0.1 * h)
+    while y < cy + 0.34 * h {
+        c := Pixel(shot.bits, shot.w, shot.h, x, y)
+        if ((c >> 8) & 255) >= 150 and ((c >> 8) & 255) >= ((c >> 16) & 255) and ((c >> 8) & 255) - (c & 255) >= 60
+            top := top ? top : y, end := y
+        else if top and y - end > 6 {
+            if end - top >= 0.06 * h
+                break
+            top := 0, end := 0
+        }
+        y += 3
+    }
+    if end - top < 0.06 * h or end - top > 0.13 * h
+        return 0
+    y := (top + end) // 2
+    ; a small window needs its letters made bigger
+    for size in [1, 2]
+        if InStr(Words(cx - 0.12 * h, y - 0.045 * h, 0.24 * h, 0.09 * h, size, BoxInk), "CLAIM")
+            return { x: cx, y: y }
+    return 0
+}
+
+; Closes one of those windows when there is one and returns a new picture of the screen. It never
+; clicks without having read the words of the window
+ClosePopup(shot, id) {
+    global popupAt
+    static tried := 0
+    if !(kind := PopupKind(shot)) or (tried and A_TickCount - tried < 700)
+        return shot
+    tried := A_TickCount
+    if !(button := PopupButton(shot, kind)) or !WinActive(Roblox)
+        return shot
+    ; let go of the walking keys and press them again after it, so whoever held them is still right
+    held := []
+    for key in ["w", "a", "s", "d"]
+        if GetKeyState(key) and !GetKeyState(key, "P")
+            held.Push(key)
+    for key in held
+        Send "{" key " up}"
+    ClickAt(shot, button.x * 2560 / shot.w, button.y * 1369 / shot.h)
+    Say(kind = "favorite" ? "Said No to adding the game to favorites" : "Claimed the money of the Welcome Back window")
+    WaitStill(600, id)
+    ; the next try is counted from here, and the time the window was there does not count as being stuck
+    tried := popupAt := A_TickCount
+    if !WinActive(Roblox) or !(new := Capture(WinActive(Roblox)))
+        return shot
+    for key in held
+        Send "{" key " down}"
+    return new
+}
+
 PaleInk(c) => ((c >> 16) & 255) > 150 and ((c >> 8) & 255) > 150 and (c & 255) > 150 ? 0 : 255
 
 ; Keeps the computer awake, and lets A_TimeIdlePhysical tell your own mouse and keys from the macro's
@@ -1860,8 +1965,8 @@ Look(id) {
     shot := Capture(WinActive(Roblox))
     if !shot
         throw HuntStop("Could not read the Roblox window")
-    global lastShot := shot
-    return shot
+    global lastShot := ClosePopup(shot, id)
+    return lastShot
 }
 
 ; x and y are positions in a 2560 x 1369 window
@@ -2137,7 +2242,7 @@ WalkFromAbove(id, landed := false) {
             }
             if !(line := FindLine(shot)) {
                 lostAt := lostAt ? lostAt : now
-                if now - lostAt > LineLost
+                if now - Max(lostAt, popupAt) > LineLost
                     return false
                 Pause2(10, id)
                 continue
@@ -2150,7 +2255,7 @@ WalkFromAbove(id, landed := false) {
                 wasBeside := goal.beside, best := 1e9
             if away < best - 0.7
                 best := away, bestAt := now
-            if now - bestAt > 900 {
+            if now - Max(bestAt, popupAt) > 900 {
                 ; something is in the way: jump, then try around it on either side
                 detour += 1
                 Say(detour = 1 ? "Stuck, jumping" : "Stuck, going around")
@@ -2701,9 +2806,10 @@ FindAndShoot(id) {
     steps := SweepWidth * 2 // SweepStep
     loop MaxSweeps * SweepRows.Length {
         sweep := A_Index
-        phase := ScanText()
+        row := Mod(sweep - 1, SweepRows.Length) + 1
+        phase := ScanText(row)
         Say(phase)
-        py := SweepRows[Mod(sweep - 1, SweepRows.Length) + 1]
+        py := SweepRows[row]
         ; start at the side where the view already is
         side := viewX > 0 ? -1 : 1
         if sweep > 1 or !(rank := ScanMoving(id, py, Least(sweep)))
@@ -2789,7 +2895,7 @@ Remember(rank, x, y) {
     return seen[seen.Length]
 }
 
-ScanText() => "Scanning all animals..." (zone ? " (" Zones[zone].name ")" : "")
+ScanText(row := 1) => (row = 1 ? "Scanning all animals..." : "Scanning lower, row " row " of " SweepRows.Length "...") (zone ? " (" Zones[zone].name ")" : "")
 
 ; The rarest animal not tried yet. Of the same rarity, the one that earns most,
 ; and otherwise the one seen last, as it had the least time to walk
@@ -2961,7 +3067,8 @@ ReadZoneName(shot) {
 Candidates(rank) {
     list := [], last := zone, first := zone - 1
     if indexZone and (pickMystery.Value or (pickIndex.Value and indexNeed.Length))
-        first := indexZone, last := Min(indexZone + 1, zone ? zone : 99)
+        ; in the index also the zone before, as its animals stand right in front of you
+        first := pickMystery.Value ? indexZone : Max(1, indexZone - 1), last := Min(indexZone + 1, zone ? zone : 99)
     if zone or last != zone
         for a in Animals
             if a.rank = rank and a.zone <= last and a.zone >= first
@@ -3546,6 +3653,8 @@ ReleaseKeys() {
 ; through it, and Windows leaves it out of screen captures, so the macro never sees it.
 AddLog(text) {
     static clicksLine := "^x2 clicked"
+    ; going down a row changes the line of the scan instead of adding one
+    static scanLine := "^(Scanning|Looking) (all|lower|for)"
     parts := StrSplit(text, "`n", , 2), head := parts[1], extra := parts.Length > 1 ? parts[2] : ""
     if head = ""
         return
@@ -3553,7 +3662,7 @@ AddLog(text) {
     if InStr(head, "Scanning") != 1
         extra := ""
     last := logLines.Length ? logLines[logLines.Length] : 0
-    if last and (last.head = head or (last.head ~= clicksLine and head ~= clicksLine)) {
+    if last and (last.head = head or (last.head ~= clicksLine and head ~= clicksLine) or (last.head ~= scanLine and head ~= scanLine)) {
         if last.head = head and last.extra = extra
             return
         last.head := head, last.extra := extra, last.changed := A_TickCount
@@ -4169,7 +4278,7 @@ WalkToSpot(id, spot, around, seen, arrived) {
             }
             if !(line := FindLine(shot)) {
                 lostAt := lostAt ? lostAt : A_TickCount
-                if A_TickCount - lostAt > LineLost
+                if A_TickCount - Max(lostAt, popupAt) > LineLost
                     return false
                 Pause2(10, id)
                 continue
@@ -4197,7 +4306,7 @@ WalkToSpot(id, spot, around, seen, arrived) {
             }
             if away < best - 0.7
                 best := away, bestAt := A_TickCount
-            if A_TickCount - bestAt > 900 {
+            if A_TickCount - Max(bestAt, popupAt) > 900 {
                 ; something is in the way: jump, then try around it on either side
                 detour += 1
                 Say(detour = 1 ? "Stuck, jumping" : "Stuck, going around")
@@ -5306,7 +5415,7 @@ CheckIndexRange() {
 ; Zooms until the zone is right in front of you. Every zone takes the same part of the zoom bar,
 ; and the name that shows at the top tells whether it is the right one
 ZoomToZone(id, target) {
-    global zoneFloor := target = 1 ? 12 : 0    ; 12 is the green of Farm
+    global zoneFloor := KnownFloor(target)
     static speed := 0.00065    ; part of the zoom bar per ms that W or S is held, corrected while zooming
     Say("Zooming to " Zones[target].name "...")
     ; a little zoom is enough to stand past the first zone, so all the way out
@@ -5338,7 +5447,7 @@ ZoomToZone(id, target) {
         if target = 1 ? now < 0.006 : (name = target or !name) and (Abs(now - goal) < 0.003 or (spot >= target - (sure ? 0.32 : 0) and spot <= target + (sure ? 0.42 : 0.35))) {
             shot := Look(id)
             if target = 1 or borders >= 4 or !BorderBelow(shot) {
-                zoneFloor := target = 1 ? 12 : FloorHue(shot, 905)
+                zoneFloor := KnownFloor(target) || MeasureFloor(shot, target)
                 return true
             }
             ; the floor close by is still the zone before it: a bit further
@@ -5856,25 +5965,43 @@ VisitBack(id, turn, visited, shot, side) {
     return 0
 }
 
+KnownFloor(z) => z >= 1 and z <= FloorHues.Length ? FloorHues[z] : 0
+
+; For the zones without a measured floor. The floor close to you can still be the one of the zone before,
+; so that one does not count. 0 = cannot tell
+MeasureFloor(shot, target) {
+    if !(near := KnownFloor(target - 1))
+        return FloorHue(shot, 905)
+    for y in [905, 760]
+        if (hue := FloorHue(shot, y)) and HueGap(hue, near) > 1.5
+            return hue
+    return 0
+}
+
 ; How high the floor of this zone ends in the picture, a bit above that, or 0
 FloorEnd(shot) {
-    floor := zoneFloor ? zoneFloor : FloorHue(shot, 905)
-    if !floor
+    floor := zoneFloor ? zoneFloor : FloorHue(shot, 905), near := KnownFloor(indexZone - 1)
+    if !floor or (!zoneFloor and near and HueGap(floor, near) <= 1.5)
         return 0
-    y := 900, gone := 0
+    y := 900, gone := 0, inside := false
     while y > 420 {
-        n := 0, all := 0, x := 1000
+        n := 0, before := 0, all := 0, x := 1000
         while x < 1560 {
             if Abs(x - 1280) > 8 {
                 h := HueOf(At(shot, x, y), 0.3), all += 1
                 if h and HueGap(h, floor) <= 2
                     n += 1
+                else if h and near and HueGap(h, near) <= 2
+                    before += 1
             }
             x += 10
         }
         ; the crosshair hides a few rows
         if Abs(y - 684) > 8 {
-            gone := n < all * 0.3 ? gone + 1 : 0
+            ; the floor of the zone before lies in front of this one, so it is not the end. Past the start
+            ; of this zone, green is bushes and the like
+            inside := inside or n >= all * 0.3
+            gone := n + (inside ? 0 : before) < all * 0.3 ? gone + 1 : 0
             if gone >= 3
                 return y - 10
         }
@@ -5950,10 +6077,13 @@ NearThing(shot, x, y, reach, high := 0, label := 0) {
 }
 
 ; true when the floor next to this animal's feet has another color than in the zone you hunt in
-OnOtherFloor(shot, label) {
+OnOtherFloor(shot, label) => FloorUnder(shot, label) = -1
+
+; Whose floor the animal under this word stands on: 1 = this zone, -1 = another one, 0 = cannot tell
+FloorUnder(shot, label) {
     if !zoneFloor
-        return false
-    x := label.x * 2560 / shot.w, y := label.y * 1369 / shot.h, other := 0
+        return 0
+    x := label.x * 2560 / shot.w, y := label.y * 1369 / shot.h, other := 0, doubt := 0
     if !(q := NearThing(shot, x, y + 80, 130, 0, label))
         ; too small or too hidden to outline. For the mystery hunt, look right under the word, as a far one is small
         q := pickMystery.Value ? { x: x, y: y + 45, w: 70, h: 70 } : { x: x, y: y + 140, w: 200, h: 220 }
@@ -5979,11 +6109,19 @@ OnOtherFloor(shot, label) {
         ; a tree or a wall may be on one side of it
         if near < all * 0.6
             continue
-        if HueGap(best, zoneFloor) <= (pickMystery.Value or indexZone = 1 ? 2 : 3)
-            return false
-        other += 1
+        ; lead = how much closer it is to the floor of the zone before or after than to this one
+        gap := HueGap(best, zoneFloor), lead := -36, far := gap > (pickMystery.Value or indexZone = 1 ? 2 : 3)
+        for z in [indexZone - 1, indexZone + 1]
+            if KnownFloor(z)
+                lead := Max(lead, gap - HueGap(best, KnownFloor(z)))
+        if !far and lead < 0
+            return 1
+        if far or lead >= 1.5
+            other += 1
+        else
+            doubt += 1
     }
-    return other > 0
+    return other and !doubt ? -1 : 0
 }
 
 ; Like Aim, but follows the animal itself. The label only shows while the crosshair is on the
@@ -6081,9 +6219,10 @@ AimThing(id, rank, label, seenAt, atX, atY) {
 FindForIndex(id) {
     global seen := [], phase, viewX, viewY
     ; the first zone is right below you, even when zoomed out all the way
-    rows := indexZone = 1 ? [330, 430] : [80, 160, 250]
-    steps := SweepWidth * 2 // SweepStep, phase := "Looking for " (pickMystery.Value ? "any animal" : JoinNames(indexNeed)) " (" Zones[indexZone].name ")"
-    rounds := MaxSweeps * rows.Length * 2, rare := false
+    rows := indexZone = 1 ? [330, 430] : [80, 160, 250, 340]
+    steps := SweepWidth * 2 // SweepStep, what := "for " (pickMystery.Value ? "any animal" : JoinNames(indexNeed)) " (" Zones[indexZone].name ")"
+    ; how many sweeps before it gives up, and after how many it gets less picky
+    rounds := indexZone = 1 ? 100 : 152, perTurn := indexZone = 1 ? 2 : 3, rare := false
     for a in Animals
         rare := rare or (!pickMystery.Value and NeedsAnimal(a) and a.rank >= 12 and Zones[a.zone].name = "Subzero")
     loop {
@@ -6099,17 +6238,19 @@ FindForIndex(id) {
                 viewX := 0, viewY := 0, visited := []
             }
         }
-        py := rows[Mod(sweep - 1, rows.Length) + 1]
+        row := Mod(sweep - 1, rows.Length) + 1, py := rows[row], turn := (sweep - 1) // perTurn + 1
+        phase := "Looking " (row = 1 ? "" : "lower (row " row " of " rows.Length ") ") what
+        Say(phase)
         if sweep = 1
-            Say(phase), visited := []
-        if rank := VisitMoving(id, (sweep - 1) // rows.Length + 1)
+            visited := []
+        if rank := VisitMoving(id, turn)
             return Max(0, rank)
-        if rank := VisitThings(id, (sweep - 1) // rows.Length + 1, visited)
+        if rank := VisitThings(id, turn, visited)
             return Max(0, rank)
         side := viewX > 0 ? -1 : 1
         loop steps + 1 {
             ViewTo(side * (-SweepWidth + (A_Index - 1) * SweepStep), py, id)
-            if rank := LookForIndex(id, (sweep - 1) // rows.Length + 1)
+            if rank := LookForIndex(id, turn)
                 return Max(0, rank)
         }
         if Mod(sweep, rows.Length) = 0
@@ -6121,28 +6262,56 @@ FindForIndex(id) {
 ; The missing animal this one looks like, or "". Labels also show through trees and walls, and
 ; then nothing under it looks like any animal, so it is left alone. The longer it takes, the
 ; more doubt is fine, as the colors are never exact
-IndexPick(animal, turn) {
+IndexPick(animal, turn, floor := 0) {
+    ; floor = whose floor it stands on, as FloorUnder says
+    home := Map(), missed := Map(), votes := Map(), before := 0, another := 0, need := 0, wanted := ""
+    for a in Candidates(animal.rank)
+        home[a.name] := a.zone
+    for name in indexNeed
+        missed[name] := true
+    for n, p in animal.votes {
+        p /= animal.looks, at := home.Get(n, indexZone)
+        if !missed.Has(n)
+            another := Max(another, p)
+        else
+            need := Max(need, p)
+        if at < indexZone {
+            ; the zone before only counts when it clearly is one of its animals, so keep it apart
+            if RealLooks.Has(n)
+                before := Max(before, p)
+        ; on the floor of this zone it is not one of the next zone. Only while it is picky, as later on a
+        ; missing one that just scores low would be taken for it
+        } else if !(floor = 1 and turn <= 2 and at > indexZone) {
+            votes[n] := p
+            if missed.Has(n) and (wanted = "" or p > votes[wanted])
+                wanted := n
+        }
+    }
+    ; an animal of the zone before, with colors from the game, looks like it the way only itself does
+    if before >= KnownLike and before > need + 0.03
+        return ""
+    ; on a floor of another zone it also has to look like the missing one, at every turn
+    if floor = -1 and another > need + 0.1
+        return ""
+    if floor = 1 and pick := LastOneLeft(animal, votes, missed)
+        return pick
     ; a missing one it has never seen: take what does not look like the others of that rarity
     new := "", like := 0
-    for n, p in animal.votes {
-        missing := false
-        for wanted in indexNeed
-            missing := missing or wanted = n
-        if missing and NoLooks.Has(n)
-            new := n
-        else if !missing
-            like := Max(like, p / animal.looks - (turn > 2 and !RealLooks.Has(n) ? 0.35 : 0))
+    for n, p in votes {
+        if missed.Has(n) {
+            if NoLooks.Has(n)
+                new := n
+        } else
+            like := Max(like, p - (turn > 2 and !RealLooks.Has(n) ? 0.35 : 0))
     }
     if new != "" and like < 0.72
         return new
     top := 0, other := 0, need := 0, name := ""
-    for n, p in animal.votes {
-        p /= animal.looks, top := Max(top, p), missing := false
-        for wanted in indexNeed
-            missing := missing or wanted = n
+    for n, p in votes {
+        top := Max(top, p)
         ; an animal it only knows from a picture may look different here. If it keeps losing to one of
         ; those, it is worth a shot: then it learns how that one really looks
-        if !missing
+        if !missed.Has(n)
             other := Max(other, turn > 2 and !RealLooks.Has(n) ? p - 0.35 : p)
         else if p > need
             need := p, name := n
@@ -6154,6 +6323,30 @@ IndexPick(animal, turn) {
     if need >= 0.93 and RealLooks.Has(name) and need - other >= -0.04
         return name
     return need - other >= (turn = 1 ? 0.03 : turn < 4 ? 0 : turn < 8 ? -0.04 : -0.1) ? name : ""
+}
+
+; The missing animal of this rarity that is left once the others are ruled out, or "". Only for one that
+; stands on the floor of this zone, as then it is one of the animals that live here
+LastOneLeft(animal, votes, missed) {
+    name := "", best := 0, known := 0, others := 0
+    for a in Candidates(animal.rank) {
+        if a.zone != indexZone
+            continue
+        p := votes.Get(a.name, 0)
+        if !missed.Has(a.name) {
+            others += 1
+            ; a picture from the menu says too little to rule one out, and one that looks like itself is it
+            if !RealLooks.Has(a.name) or p >= KnownLike
+                return ""
+            known := Max(known, p)
+        } else if !RealLooks.Has(a.name) and (name = "" or p > best)
+            name := a.name, best := p
+    }
+    ; everything of this rarity here is missing, so whatever it is, it is new
+    if !others
+        return name
+    ; it takes a second look, and it has to look a bit like the missing one
+    return animal.looks >= 2 and best >= 0.5 and best >= known - 0.15 ? name : ""
 }
 
 ; Returns the rarity it shot, 0 to keep looking, or -1 when the scope closed
@@ -6181,23 +6374,38 @@ LookForIndex(id, turn, top := "") {
         return AimThing(id, rank, label, seenAt, atX, atY) ? rank : 0
     }
     animal := Remember(rank, viewX + Round((label.x - shot.w / 2) / s / pxPerCount), viewY)
+    floor := here ? 1 : FloorUnder(shot, label)
     ; take a few looks when it is not sure which one it is
     loop 3 {
         if animal.looks < 6
             Recognize(shot, label, animal)
-        if (pick := IndexPick(animal, turn)) or A_Index = 3
+        if (pick := IndexPick(animal, turn, floor)) or A_Index = 3
             break
         Pause2(60, id)
         shot := Look(id), label := FindLabel(shot)
         if !label or label.rank != rank
             break
         seenAt := A_TickCount, atX := viewX * pxPerCount + label.x / s - 1280
+        if floor != 1
+            floor := FloorUnder(shot, label)
     }
     Say(phase "`nSaw: " ListText(seen))
     if !pick
         return 0
+    ; it is the one that is missing, but the floor is hard to read: look again before letting it go or not
+    loop 2 {
+        ; nothing to read it against when the floor of the zone is not known
+        if floor or !zoneFloor
+            break
+        Pause2(60, id)
+        shot := Look(id), now := FindLabel(shot)
+        if !now or now.rank != rank
+            break
+        label := now, floor := FloorUnder(shot, label)
+        seenAt := A_TickCount, atX := viewX * pxPerCount + label.x / s - 1280
+    }
     ; animals of the zone before it can look the same. Not forever, in case the floor was misread
-    if turn < 6 and !here and OnOtherFloor(shot, label) {
+    if turn < 6 and floor = -1 {
         LogRun("Looks like " pick ", but it stands in another zone")
         return 0
     }
