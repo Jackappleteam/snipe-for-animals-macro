@@ -1582,7 +1582,7 @@ WaitForRange(id, ms) {
     return true
 }
 
-; The dashed circle of your shooting range, in cells. Only your own circle shows. It works out where the
+; The dashed circle of your shooting range, in cells. It works out where the
 ; circle is as part of the line, and keeps that: then it stays put while you walk. It is only kept when two
 ; looks in a row agree. Returns 0 until then. If it does not see the circle, it zooms out a few times, and at
 ; last it guesses from where you appeared after the reset
@@ -1669,26 +1669,61 @@ FindCircle(shot, f, length) {
     for key, n in votes
         if n >= least
             order .= n "|" key "`n"
-    best := 0, most := 0
+    ; the best place of every circle there is
+    rings := []
     loop parse Sort(RTrim(order, "`n"), "N R"), "`n" {
-        if A_Index > 15 or A_LoopField = ""
+        if A_Index > 60 or A_LoopField = ""
             break
         key := Integer(StrSplit(A_LoopField, "|")[2]), cy := Round(key / 10000), cx := key - cy * 10000
+        most := 0
         for part in [0.9, 1, 1.1]
-            if (n := Dashes(cx * bin, cy * bin, size * part)) > most
-                most := n, best := { x: cx * bin, y: cy * bin }
+            most := Max(most, Dashes(cx * bin, cy * bin, size * part))
+        if most < 7
+            continue
+        known := 0
+        for q in rings
+            if Abs(q.x - cx * bin) < size and Abs(q.y - cy * bin) < size
+                known := q
+        if !known
+            rings.Push({ x: cx * bin, y: cy * bin, most: most })
+        else if most > known.most
+            known.x := cx * bin, known.y := cy * bin, known.most := most
     }
-    if !best
-        return 0
-    ; the vote is only good to a few pixels, so try around it
-    cx := best.x, cy := best.y
-    for dy in [-0.8, -0.4, 0, 0.4, 0.8]
-        for dx in [-0.8, -0.4, 0, 0.4, 0.8]
-            for part in [0.9, 1, 1.1]
-                if (n := Dashes(cx + dx * bin, cy + dy * bin, size * part)) > most
-                    most := n, best := { x: cx + dx * bin, y: cy + dy * bin }
-    ; the target in the middle hides a part of it
-    return most >= 15 ? { x: best.x / cell, y: best.y / cell } : 0
+    best := 0
+    for q in rings {
+        if A_Index > 6
+            break
+        ; the vote is only good to a few pixels, so try around it
+        cx := q.x, cy := q.y
+        for dy in [-0.8, -0.4, 0, 0.4, 0.8]
+            for dx in [-0.8, -0.4, 0, 0.4, 0.8]
+                for part in [0.9, 1, 1.1]
+                    if (n := Dashes(cx + dx * bin, cy + dy * bin, size * part)) > q.most
+                        q.most := n, q.x := cx + dx * bin, q.y := cy + dy * bin
+        ; the target in the middle hides a part of it
+        if q.most < 15
+            continue
+        q.dark := Outline(q.x, q.y)
+        if !best or q.dark > best.dark
+            best := q
+    }
+    ; the circle of someone else shows too while they shoot there, but only your own target has a black outline
+    return best and best.dark >= 0.024 ? { x: best.x / cell, y: best.y / cell } : 0
+
+    ; which part of the circle is black
+    Outline(cx, cy) {
+        n := 0, all := 0, d := Max(1, size / 25), y := -1.05 * size
+        while y <= 1.05 * size {
+            x := -0.95 * size
+            while x <= 0.95 * size {
+                c := Pixel(shot.bits, shot.w, shot.h, cx + x, cy + y), all += 1, x += d
+                if ((c >> 16) & 255) < 40 and ((c >> 8) & 255) < 60 and (c & 255) < 40
+                    n += 1
+            }
+            y += d
+        }
+        return n / all
+    }
 
     ; in how many of the 36 directions there is a white dash with something else inside and outside of it
     Dashes(cx, cy, r) {
