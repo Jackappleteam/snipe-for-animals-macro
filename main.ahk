@@ -9,6 +9,8 @@
 ;  Macros only look and click while Roblox is the active window.
 ; ============================================================
 
+Version := "1.1.0"     ; must be the same as the release on GitHub, or the update banner never goes away
+
 ; ---------- SETTINGS ----------
 ScanEvery  := 100      ; ms between looks at the screen
 AfterClick := 250      ; ms to wait after a click so the bubble can disappear
@@ -102,6 +104,19 @@ seen := []             ; animals found in the current scan
 RankNames := ["Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", "Secret", "Ancient", "Divine", "Ethereal", "Cosmic", "Eternal", "Ascended", "Infinite"]
 KnownWidths := Map(3, 75, 5, 171, 6, 111)    ; more are learned while hunting
 SettingsFile := A_ScriptDir "\settings.ini"
+
+; Updates
+ReleasePage := "https://github.com/jackappleteam/snipe-for-animals-macro/releases/latest"
+UpdateUrl := "https://api.github.com/repos/jackappleteam/snipe-for-animals-macro/releases/latest"
+DownloadStart := "https://github.com/jackappleteam/snipe-for-animals-macro/releases/download/"
+ZipName := "snipe-for-animals-macro.zip"
+updateNew := 0         ; the newer release: version, url, hash
+updateReady := false   ; there is one
+updateBusy := false    ; it is being installed
+updateWeb := 0         ; question to GitHub that is not answered yet
+updateWhat := ""
+updateSince := 0
+
 Zones := []            ; every zone: name, range needed, best rarity
 Animals := []          ; every animal: name, zone number, rarity, income, colors
 NoLooks := Map()       ; animals it has no colors of yet, only their name and rarity
@@ -118,8 +133,8 @@ A_IconTip := AppName
 
 ; side = left bar, card = boxes, field = buttons and inputs
 Themes := Map(
-    "Dark",     { bg: 0x17181C, side: 0x101114, card: 0x212329, line: 0x343741, field: 0x2D3039, text: 0xF2F3F5, dim: 0x9BA0AB, accent: 0xE5383B, dark: true },
-    "Light",    { bg: 0xEEF0F3, side: 0xFFFFFF, card: 0xFFFFFF, line: 0xD5D9E0, field: 0xEBEDF1, text: 0x1B1D22, dim: 0x5F6672, accent: 0xD62F32, dark: false })
+    "Dark",     { bg: 0x17181C, side: 0x101114, card: 0x212329, line: 0x343741, field: 0x2D3039, text: 0xF2F3F5, dim: 0x9BA0AB, accent: 0xE5383B, dark: true, alert: 0x58461D, alertText: 0xFFFFFF, alertDim: 0xCCCCCC, alertLine: 0x9A7524 },
+    "Light",    { bg: 0xEEF0F3, side: 0xFFFFFF, card: 0xFFFFFF, line: 0xD5D9E0, field: 0xEBEDF1, text: 0x1B1D22, dim: 0x5F6672, accent: 0xD62F32, dark: false, alert: 0xFECD63, alertText: 0x000000, alertDim: 0x262626, alertLine: 0xB98A1E })
 ThemeNames := ["Dark", "Light"]
 themeName := IniRead(SettingsFile, "Menu", "Theme", "Dark")
 if !Themes.Has(themeName)
@@ -130,6 +145,7 @@ RankColors := [[0x9FB2D3, 0x546185], [0x47E557, 0x19882D], [0x23A7EC, 0x2961E0],
     [0xD7AE73, 0x815630], [0xEFB6DB, 0xDE54A6], [0xDBCCED, 0x946ACD], [0x7D6EE5, 0x3A2C85], [0xBBE6E9, 0x54A4C2], [0xE4D6BF, 0x9669D3], [0xF5D45F, 0x6E4E0C]]
 
 MenuW := 780, MenuH := 476
+BannerH := 34, bannerTop := 0    ; the update banner. bannerTop = how far it pushes the menu down now
 page := "macro"
 hovered := 0
 parts := []            ; everything drawn in the menu
@@ -221,6 +237,11 @@ hookEdit.OnEvent("Change", (*) => HookChanged())
 hookBtn := MenuPart("button", "settings", 632, 304, 118, 36, "Send a test", { size: 12, click: (*) => TestHook() })
 hookInfo := MenuPart("text", "settings", 220, 344, 530, 22, "", { size: 12, dim: true })
 
+; --- update banner, only there when there is a new version
+bannerText := MenuPart("alertText", "update", 16, 0, 300, BannerH, "", { under: "alert" })
+updateBtn := MenuPart("alertButton", "update", 328, 5, 150, 24, "Download and install", { under: "alert", click: (*) => DownloadUpdate() })
+newsBtn := MenuPart("alertButton", "update", 486, 5, 90, 24, "What's new", { under: "alert", click: (*) => Run(ReleasePage) })
+
 ; the boxes and headings behind everything. Made last and put at the very back
 backdrop := ui.AddPicture("x0 y0 w" MenuW " h" MenuH " 0xE 0x4000000")
 DllCall("SetWindowPos", "ptr", backdrop.Hwnd, "ptr", 1, "int", 0, "int", 0, "int", 0, "int", 0, "uint", 0x13)
@@ -235,6 +256,11 @@ ui.Show("w" MenuW " h" MenuH)
 SetTimer PlaceLog, 300
 SetTimer DrawEsp, 60
 SetTimer DiscordTick, 500
+if IniRead(SettingsFile, "Update", "Installed", "") = Version
+    status.Text := "Updated to v" Version
+try IniDelete SettingsFile, "Update", "Installed"
+SetTimer CheckUpdate, -1500
+SetTimer (*) => CheckUpdate(), 3600000    ; its own function, as one function has only one timer
 
 #HotIf state != "idle" or WinActive(Roblox)
 F7:: (state = "idle") ? StartMacro() : StopAll()
@@ -329,7 +355,7 @@ ClearView(running) {
 
 StartMacro() {
     global clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots
-    if state != "idle"
+    if state != "idle" or updateBusy
         return
     if pickHunt.Value and !AnyAllowed() {
         status.Text := "Tick at least one rarity first"
@@ -473,6 +499,11 @@ class MenuPart {
             case "theme":
                 art.Box(0, 0, w, h, 8, field, this.val ? c.accent : "", 2)
                 art.Write(this.label, 0, 0, w, h, 13, c.text, this.val, 1)
+            case "alertText":
+                art.Write(this.label, 0, 0, w, h, 13, c.alertText, true, 2)
+            case "alertButton":
+                art.Box(0, 0, w, h, 5, this.hover and this.on ? MixColor(c.alert, c.alertLine, 0.4) : c.alert, fade(c.alertLine), 1)
+                art.Write(this.label, 0, 0, w, h, 12, fade(c.alertDim), true, 1)
             case "text":
                 art.Write(this.label, 0, 0, w, h, size, this.Has("dim") ? c.dim : c.text, false, 0, true)
         }
@@ -485,7 +516,7 @@ class Canvas {
     static fonts := Map()
     __New(ctrl, w, h, color) {
         static started := StartDrawing()
-        this.ctrl := ctrl, this.k := k := A_ScreenDPI / 96
+        this.ctrl := ctrl, this.k := k := A_ScreenDPI / 96, this.top := 0    ; top = moves everything down
         DllCall("gdiplus\GdipCreateBitmapFromScan0", "int", Round(w * k), "int", Round(h * k), "int", 0, "int", 0x26200A, "ptr", 0, "ptr*", &bmp := 0)
         DllCall("gdiplus\GdipGetImageGraphicsContext", "ptr", bmp, "ptr*", &g := 0)
         this.bmp := bmp, this.g := g
@@ -497,7 +528,7 @@ class Canvas {
     }
     Box(x, y, w, h, r, fill, line := "", thick := 1) {
         k := this.k, edge := line = "" ? 0 : thick / 2
-        x := (x + edge) * k, y := (y + edge) * k, w := (w - edge * 2) * k, h := (h - edge * 2) * k, d := Min(r * 2 * k, w, h)
+        x := (x + edge) * k, y := (y + this.top + edge) * k, w := (w - edge * 2) * k, h := (h - edge * 2) * k, d := Min(r * 2 * k, w, h)
         DllCall("gdiplus\GdipCreatePath", "int", 0, "ptr*", &path := 0)
         for a in [[x, y, 180], [x + w - d, y, 270], [x + w - d, y + h - d, 0], [x, y + h - d, 90]]
             DllCall("gdiplus\GdipAddPathArc", "ptr", path, "float", a[1], "float", a[2], "float", d, "float", d, "float", a[3], "float", 90)
@@ -531,7 +562,7 @@ class Canvas {
     Lines(color, thick, spots*) {
         k := this.k, list := Buffer(spots.Length * 8)
         for p in spots
-            NumPut("float", p[1] * k, "float", p[2] * k, list, (A_Index - 1) * 8)
+            NumPut("float", p[1] * k, "float", (p[2] + this.top) * k, list, (A_Index - 1) * 8)
         DllCall("gdiplus\GdipCreatePen1", "uint", 0xFF000000 | color, "float", thick * k, "int", 2, "ptr*", &pen := 0)
         DllCall("gdiplus\GdipSetPenLineCap197819", "ptr", pen, "int", 2, "int", 2, "int", 0)
         DllCall("gdiplus\GdipDrawLines", "ptr", this.g, "ptr", pen, "ptr", list, "int", spots.Length), DllCall("gdiplus\GdipDeletePen", "ptr", pen)
@@ -560,7 +591,7 @@ class Canvas {
         DllCall("gdiplus\GdipSetStringFormatLineAlign", "ptr", form, "int", wrap ? 0 : 1)
         DllCall("gdiplus\GdipSetStringFormatTrimming", "ptr", form, "int", 3)
         DllCall("gdiplus\GdipCreateSolidFill", "uint", 0xFF000000 | color, "ptr*", &brush := 0)
-        area := Buffer(16), NumPut("float", x * k, "float", y * k, "float", w * k, "float", h * k, area)
+        area := Buffer(16), NumPut("float", x * k, "float", (y + this.top) * k, "float", w * k, "float", h * k, area)
         DllCall("gdiplus\GdipDrawString", "ptr", this.g, "wstr", text, "int", -1, "ptr", Canvas.fonts[key], "ptr", area, "ptr", form, "ptr", brush)
         DllCall("gdiplus\GdipDeleteBrush", "ptr", brush), DllCall("gdiplus\GdipDeleteStringFormat", "ptr", form)
     }
@@ -568,7 +599,7 @@ class Canvas {
         k := this.k
         if DllCall("gdiplus\GdipCreateBitmapFromFile", "wstr", file, "ptr*", &pic := 0)
             return
-        DllCall("gdiplus\GdipDrawImageRect", "ptr", this.g, "ptr", pic, "float", x * k, "float", y * k, "float", size * k, "float", size * k)
+        DllCall("gdiplus\GdipDrawImageRect", "ptr", this.g, "ptr", pic, "float", x * k, "float", (y + this.top) * k, "float", size * k, "float", size * k)
         DllCall("gdiplus\GdipDisposeImage", "ptr", pic)
     }
     ; Puts the picture in the menu and cleans up the one before it
@@ -600,11 +631,12 @@ MixColor(a, b, share) {
 
 ; The boxes, headings and the left bar
 DrawBackdrop() {
-    c := skin, art := Canvas(backdrop, MenuW, MenuH, c.bg)
+    c := skin, art := Canvas(backdrop, MenuW, MenuH + bannerTop, c.bg)
+    art.top := bannerTop
     art.Box(-20, -20, 210, MenuH + 40, 0.1, c.side)
     art.Image(A_ScriptDir "\icon.png", 57, 20, 76)
     art.Write("Snipe For Animals", 0, 102, 190, 24, 16, c.text, true, 1)
-    art.Write("Macro", 0, 123, 190, 20, 13, c.dim, false, 1)
+    art.Write("Macro v" Version, 0, 123, 190, 20, 13, c.dim, false, 1)
     art.Write("F8 closes everything", 0, 438, 190, 20, 12, c.dim, false, 1)
     if page = "settings" {
         art.Box(206, 16, 558, 44, 10, c.card), art.Write("Theme", 220, 26, 150, 24, 14, c.text, true)
@@ -637,6 +669,8 @@ DrawBackdrop() {
         }
     }
     art.Box(206, 386, 558, 74, 10, c.card)
+    if bannerTop
+        art.top := 0, art.Box(-2, -2, MenuW + 4, bannerTop + 2, 0.1, c.alert)
     art.Finish()
 }
 
@@ -669,7 +703,7 @@ ShowPage(name) {
 ; Shows what belongs to this page. The hunting settings are only there when hunting is picked
 ShowHuntParts() {
     hunting := page = "macro" and !pickRange.Value
-    shows(part) => part.page = "all" or part.page = page or (hunting and (part.page = "hunt" or part.page = (pickIndex.Value ? "index" : pickMystery.Value ? "mystery" : "rarity")))
+    shows(part) => part.page = "all" or (part.page = "update" and bannerTop) or part.page = page or (hunting and (part.page = "hunt" or part.page = (pickIndex.Value ? "index" : pickMystery.Value ? "mystery" : "rarity")))
     DrawBackdrop()
     for part in parts
         if !shows(part)
@@ -795,6 +829,210 @@ MenuCursor(wp, lp, msg, hwnd) {
         DllCall("SetCursor", "ptr", hand)
         return true
     }
+}
+
+; ---------- UPDATES ----------
+; Asks GitHub for the latest release when it starts and every hour. A newer one gets a yellow banner,
+; and one click there downloads it, checks it, puts it in place and opens the macro again.
+; Your settings, recordings and what it learned about animals stay.
+
+; Never while a macro runs
+CheckUpdate() {
+    if state != "idle" {
+        SetTimer CheckUpdate, -60000
+        return
+    }
+    if updateWeb or updateBusy or updateReady
+        return
+    AskWeb(UpdateUrl, "check")
+}
+
+AskWeb(url, what) {
+    global updateWeb, updateWhat := what, updateSince := A_TickCount
+    try {
+        web := ComObject("WinHttp.WinHttpRequest.5.1")
+        web.SetTimeouts(10000, 10000, 15000, 30000)
+        web.Open("GET", url, true)
+        web.SetRequestHeader("User-Agent", "SnipeForAnimalsMacro")
+        web.Send()
+        updateWeb := web
+        SetTimer WatchUpdate, 200
+    } catch
+        UpdateAnswer(what, 0, 0)
+}
+
+; Never waits, so the menu keeps working
+WatchUpdate() {
+    global updateWeb
+    web := updateWeb, code := 0
+    if !web
+        return SetTimer(WatchUpdate, 0)
+    try {
+        if !web.WaitForResponse(0) {
+            if A_TickCount - updateSince < (updateWhat = "check" ? 30000 : 180000)
+                return
+            web.Abort()
+        } else
+            code := web.Status
+    }
+    SetTimer WatchUpdate, 0
+    updateWeb := 0
+    UpdateAnswer(updateWhat, code, web)
+}
+
+UpdateAnswer(what, code, web) {
+    global updateNew
+    if what = "check" {
+        ; no internet or no release is nothing to bother anyone with. It asks again later
+        if code = 200 {
+            try found := ReadRelease(web.ResponseText)
+            catch
+                found := 0
+            if found and VerCompare(found.version, Version) > 0
+                updateNew := found, ShowBanner()
+        }
+        return
+    }
+    if code != 200
+        return UpdateFailed("Could not download it")
+    InstallUpdate(web)
+}
+
+; What GitHub says about the release: version, link and SHA-256 of the zip. Or 0
+ReadRelease(text) {
+    if !RegExMatch(text, '"tag_name"\s*:\s*"v?(\d+(?:\.\d+){1,3})"', &tag)
+        return 0
+    ; only the zip of this macro, from its own page on GitHub
+    if !RegExMatch(text, 's)"name"\s*:\s*"\Q' ZipName '\E".*?"digest"\s*:\s*"sha256:([0-9a-fA-F]{64})".*?"browser_download_url"\s*:\s*"([^"]+)"', &zip)
+        return 0
+    if SubStr(zip[2], 1, StrLen(DownloadStart)) != DownloadStart
+        return 0
+    return { version: tag[1], hash: zip[1], url: zip[2] }
+}
+
+; Puts the banner at the top and moves the rest of the menu down
+ShowBanner() {
+    global bannerTop, updateReady := true
+    ; not while a macro runs or while the menu is minimized, as that would bring it back
+    if state != "idle" or WinGetMinMax(ui) = -1 {
+        SetTimer ShowBanner, -2000
+        return
+    }
+    bannerText.label := "v" Version "  to  v" updateNew.version
+    if bannerTop
+        return bannerText.Draw()
+    bannerTop := BannerH
+    for part in parts
+        if part.page != "update"
+            part.ctrl.GetPos( , &y), part.ctrl.Move( , y + BannerH)
+    for edit in [equipEdit, sellEdit, hookEdit]
+        edit.GetPos( , &y), edit.Move( , y + BannerH)
+    ui.Show("NA w" MenuW " h" MenuH + BannerH)
+    ShowHuntParts()
+}
+
+DownloadUpdate() {
+    global updateBusy
+    if updateBusy or updateWeb
+        return
+    if state != "idle" {
+        bannerText.Text := "Stop the macro first (F7)"
+        return
+    }
+    updateBusy := true, updateBtn.Enabled := false
+    updateBtn.Text := "Installing...", bannerText.Text := "Downloading v" updateNew.version "..."
+    AskWeb(updateNew.url, "download")
+}
+
+UpdateFailed(why) {
+    global updateBusy := false
+    bannerText.Text := why
+    updateBtn.Text := "Try again", updateBtn.Enabled := true
+}
+
+InstallUpdate(web) {
+    dir := A_Temp "\snipe-update-" A_Now "-" ProcessExist(), zip := dir "\update.zip", why := "Could not download it"
+    try {
+        DirCreate dir
+        file := ComObject("ADODB.Stream")
+        file.Type := 1, file.Open(), file.Write(web.ResponseBody), file.SaveToFile(zip, 2), file.Close()
+        bannerText.Text := "Checking it..."
+        why := "The download is damaged"
+        if FileHash(zip) != updateNew.hash
+            throw Error(why)
+        if RunWait('"' A_WinDir '\System32\tar.exe" -xf "' zip '" -C "' dir '"', , "Hide")
+            throw Error(why)
+        from := dir "\" RegExReplace(ZipName, "\.zip$")
+        why := "Something is wrong with this version"
+        ; the wrong number in it would bring the banner back forever
+        if !RegExMatch(FileRead(from "\main.ahk", "UTF-8"), 'm)^Version := "([\d.]+)"', &inside) or VerCompare(inside[1], updateNew.version)
+            throw Error(why)
+        if RunWait('"' A_AhkPath '" /ErrorStdOut /validate "' from '\main.ahk"', , "Hide")
+            throw Error(why)
+        bannerText.Text := "Installing..."
+        why := "Could not replace the files"
+        ReplaceFiles(from)
+    } catch {
+        try DirDelete dir, true
+        return UpdateFailed(why)
+    }
+    try DirDelete dir, true
+    SaveChoices()
+    IniWrite updateNew.version, SettingsFile, "Update", "Installed"
+    Reload
+}
+
+; The files of now go to the folder "old version" first. If anything goes wrong they are put back
+ReplaceFiles(from) {
+    old := A_ScriptDir "\old version", done := []
+    DirCreate old
+    ; main.ahk last. It may have another name here
+    list := [["animals.txt", "animals.txt"], ["icon.ico", "icon.ico"], ["icon.png", "icon.png"], ["README.md", "README.md"], ["LICENSE", "LICENSE"], ["main.ahk", A_ScriptName]]
+    learned := A_ScriptDir "\learned.txt", more := NewLearned(from "\learned.txt", learned)
+    try {
+        for f in list {
+            if !FileExist(from "\" f[1])
+                continue
+            had := FileExist(A_ScriptDir "\" f[2]) != ""
+            if had
+                FileCopy A_ScriptDir "\" f[2], old "\" f[2], true
+            done.Push([f[2], had])
+            FileCopy from "\" f[1], A_ScriptDir "\" f[2], true
+        }
+        if more != ""
+            FileAppend more, learned, "UTF-8-RAW"
+    } catch as e {
+        for f in done
+            try {
+                if f[2]
+                    FileCopy old "\" f[1], A_ScriptDir "\" f[1], true
+                else
+                    FileDelete A_ScriptDir "\" f[1]
+            }
+        throw e
+    }
+}
+
+; Lines about animals this one has not learned anything about yet. What it learned itself always stays
+NewLearned(from, to) {
+    known := Map(), more := "", mine := FileExist(to) ? FileRead(to, "UTF-8") : ""
+    loop parse mine, "`n", "`r"
+        known[RegExReplace(A_LoopField, "`t.*")] := true
+    if FileExist(from)
+        loop parse FileRead(from, "UTF-8"), "`n", "`r"
+            if A_LoopField != "" and !known.Has(RegExReplace(A_LoopField, "`t.*"))
+                more .= A_LoopField "`n"
+    return more = "" ? "" : (mine = "" or SubStr(mine, -1) = "`n" ? "" : "`n") more
+}
+
+; SHA-256 of a file
+FileHash(path) {
+    data := FileRead(path, "RAW"), hash := Buffer(32), text := ""
+    if DllCall("bcrypt\BCryptHash", "ptr", 0x41, "ptr", 0, "uint", 0, "ptr", data, "uint", data.Size, "ptr", hash, "uint", 32)
+        throw Error("No SHA-256")
+    loop 32
+        text .= Format("{:02x}", NumGet(hash, A_Index - 1, "uchar"))
+    return text
 }
 
 ; ---------- DISCORD ----------

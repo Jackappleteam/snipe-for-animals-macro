@@ -31,6 +31,8 @@ You can also have it:
 
 Press **F7** again to stop. If something goes wrong, **F8** closes the macro right away.
 
+When there's a new version, a yellow bar shows up at the top of the menu. Click **Download and install** and the macro updates itself. Your settings stay.
+
 Using the shooting range? Open the range in the game before you start.
 
 ## Before you run it
