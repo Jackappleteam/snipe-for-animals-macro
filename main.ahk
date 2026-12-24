@@ -1379,7 +1379,21 @@ RangeSpot(mark, shot, line, &length) {
         mark.x := x, mark.y := y
         if !agrees and A_TickCount - mark.since < 2000
             return 0
-        mark.along := along, mark.aside := aside
+        mark.along := along, mark.aside := aside, mark.size := RangeCircle * length, mark.looked := 0
+    }
+    ; part of the line leaves the picture on the way to a plot at the side, and then this is a bit off. So it
+    ; keeps looking for the circle around there and goes by that
+    if A_TickCount - mark.looked > 250 {
+        mark.looked := A_TickCount
+        ; the line looks shorter then, so the circle can be bigger than it says
+        for part in mark.HasOwnProp("sure") ? [1] : [1.1, 1, 1.2]
+            if ring := FindCircle(shot, f, length, { x: x, y: y, size: mark.size * part })
+                break
+        if ring {
+            mark.size := ring.size, mark.sure := true
+            x := ring.x, y := ring.y, dx := x - f.near.x, dy := y - f.near.y
+            mark.along := (dx * f.sx + dy * f.sy) / length, mark.aside := (dx * f.nx + dy * f.ny) / length
+        }
     }
     Esp("goal", 500, [["ring", x * 20, y * 20, 40, 0, "Shooting range", 0x47E557]])
     return { x: x, y: y }
@@ -1387,13 +1401,14 @@ RangeSpot(mark, shot, line, &length) {
 
 ; Looks for that circle of white dashes from above, on your side of the line (f = LineSides). Its size goes
 ; with the length of the line. Every white pixel votes for the places that could be the middle of its
-; circle, and the best ones are checked for dashes all around. Returns x and y in cells, or 0
-FindCircle(shot, f, length) {
+; circle, and the best ones are checked for dashes all around. around = only look near this place, for a
+; circle of this size. Returns x, y and size in cells, or 0
+FindCircle(shot, f, length, around := 0) {
     static angles := []
     if !angles.Length
         loop 36
             angles.Push([Cos(A_Index * 0.17453293), Sin(A_Index * 0.17453293)])
-    cell := shot.w / 128, size := RangeCircle * length * cell
+    cell := shot.w / 128, size := (around ? around.size : RangeCircle * length) * cell
     if size < 8
         return 0
     White(c) => ((c >> 16) & 255) > 185 and ((c >> 8) & 255) > 225 and (c & 255) > 180
@@ -1404,6 +1419,8 @@ FindCircle(shot, f, length) {
             x := (f.near.x + (f.sx * along + f.nx * aside) * length) * cell, y := (f.near.y + (f.sy * along + f.ny * aside) * length) * cell
             x0 := Min(x0, x), x1 := Max(x1, x), y0 := Min(y0, y), y1 := Max(y1, y)
         }
+    if around
+        x0 := (around.x - 7) * cell, x1 := (around.x + 7) * cell, y0 := (around.y - 7) * cell, y1 := (around.y + 7) * cell
     x0 := Max(Ceil(size), Floor(x0)), x1 := Min(shot.w - Ceil(size), Ceil(x1)), y0 := Max(0, Floor(y0)), y1 := Min(shot.h - 1, Ceil(y1))
     step := Max(1, Floor(size / 18)), bin := size / 5, votes := Map(), y := y0, thin := Max(3, Round(size * 0.25)) * 4
     while y <= y1 {
@@ -1439,7 +1456,7 @@ FindCircle(shot, f, length) {
             if Abs(q.x - cx * bin) < size and Abs(q.y - cy * bin) < size
                 known := q
         if !known
-            rings.Push({ x: cx * bin, y: cy * bin, most: most })
+            rings.Push({ x: cx * bin, y: cy * bin, most: most, size: size })
         else if most > known.most
             known.x := cx * bin, known.y := cy * bin, known.most := most
     }
@@ -1453,7 +1470,7 @@ FindCircle(shot, f, length) {
             for dx in [-0.8, -0.4, 0, 0.4, 0.8]
                 for part in [0.9, 1, 1.1]
                     if (n := Dashes(cx + dx * bin, cy + dy * bin, size * part)) > q.most
-                        q.most := n, q.x := cx + dx * bin, q.y := cy + dy * bin
+                        q.most := n, q.x := cx + dx * bin, q.y := cy + dy * bin, q.size := size * part
         ; the target in the middle hides a part of it
         if q.most < 15
             continue
@@ -1462,7 +1479,7 @@ FindCircle(shot, f, length) {
             best := q
     }
     ; the circle of someone else shows too while they shoot there, but only your own target has a black outline
-    return best and best.dark >= 0.024 ? { x: best.x / cell, y: best.y / cell } : 0
+    return best and best.dark >= 0.024 ? { x: best.x / cell, y: best.y / cell, size: best.size / cell } : 0
 
     ; which part of the circle is black
     Outline(cx, cy) {
