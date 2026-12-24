@@ -12,7 +12,7 @@
 Version := "1.1.0"     ; must be the same as the release on GitHub, or the update banner never goes away
 
 ; ---------- SETTINGS ----------
-ScanEvery  := 100      ; ms between looks at the screen
+ScanEvery  := 40       ; ms between looks at the screen
 AfterClick := 250      ; ms to wait after a click so the bubble can disappear
 ClickHold  := 40       ; ms the left button is held
 MaxMinutes := 0        ; stop by itself after this many minutes. 0 = never
@@ -2437,6 +2437,26 @@ ProfileShift(a, b) {
 ; Sweeps the field and lists every ticked animal. The rarest are shot on sight. After each
 ; sweep it goes for the best one seen in the last seconds, as older ones have walked off.
 ; The longer it takes, the less picky it gets, so it never keeps passing up good ones.
+; The first scan: goes from one walking animal to the next, instead of over the whole scope. Returns the
+; rarity it shot, -1 when the scope closed, "seen" after looking at all of them, or 0 when it did not see enough
+ScanMoving(id, py, least) {
+    ViewTo(0, py, id)
+    Pause2(SettleTime + 30, id)
+    shot := Look(id)
+    if ScreenKind(shot) != "scope" or !(list := MovingThings(id, &shot)) or list.Length < 4 or list.Length > 16
+        return 0
+    fx := viewX * pxPerCount - 1280, fy := viewY * pxPerCount - 684, order := ""
+    for i, q in list
+        order .= Round(q.x) "." i "`n"
+    loop parse Sort(RTrim(order, "`n"), "N"), "`n" {
+        q := list[Integer(StrSplit(A_LoopField, ".")[2])]
+        ViewTo(q.x + fx, q.y + fy, id)
+        if rank := LookAndShoot(id, least)
+            return rank
+    }
+    return seen.Length >= 3 ? "seen" : 0
+}
+
 FindAndShoot(id) {
     global seen := [], phase
     steps := SweepWidth * 2 // SweepStep
@@ -2447,11 +2467,14 @@ FindAndShoot(id) {
         py := SweepRows[Mod(sweep - 1, SweepRows.Length) + 1]
         ; start at the side where the view already is
         side := viewX > 0 ? -1 : 1
-        loop steps + 1 {
-            ViewTo(side * (-SweepWidth + (A_Index - 1) * SweepStep), py, id)
-            if rank := LookAndShoot(id, Least(sweep))
-                return Max(0, rank)
-        }
+        if sweep > 1 or !(rank := ScanMoving(id, py, Least(sweep)))
+            loop steps + 1 {
+                ViewTo(side * (-SweepWidth + (A_Index - 1) * SweepStep), py, id)
+                if rank := LookAndShoot(id, Least(sweep))
+                    return Max(0, rank)
+            }
+        else if rank != "seen"
+            return Max(0, rank)
         loop 3 {
             animal := NextBest(6000)
             ; after the first sweep only a really good one is worth skipping the second for
@@ -2994,15 +3017,61 @@ FindLabel(shot) {
     return best
 }
 
+; The rows where letters can be, as a list of [first row, last row, left, right]. Three letters next to each other always share a
+; few rows, and there they are three short pieces between something dark. So it only needs to look at every
+; fifth row to know, which is a lot faster than following every shape in the picture
+LetterBands(shot, x0, y0, w, h, s) {
+    bands := [], reach := Round(33 * s), step := Max(2, Floor(5 * s)), y := step // 2, short := 34 * s, span := 140 * s, side := Round(38 * s)
+    while y < h {
+        p := shot.bits + ((y0 + y) * shot.w + x0) * 4, x := 0, start := -1, one := -9999, two := -9999, left := w, right := -1
+        while x < w {
+            c := NumGet(p, "uint")
+            if ((c >> 16) & 255) < 100 and ((c >> 8) & 255) < 85 and (c & 255) < 120 {
+                if start >= 0 {
+                    if x - start > short
+                        one := two := -9999
+                    else {
+                        if x - one <= span
+                            left := Min(left, one), right := x
+                        one := two, two := start
+                    }
+                    start := -1
+                }
+            } else if start < 0
+                start := x
+            p += 4, x += 1
+        }
+        if start >= 0 and w - start <= short and w - one <= span
+            left := Min(left, one), right := w - 1
+        if right >= 0 {
+            from := Max(0, y - reach), to := Min(h - 1, y + reach), left := Max(0, left - side), right := Min(w - 1, right + side)
+            if bands.Length and from <= (b := bands[bands.Length])[2] + 1
+                b[2] := to, b[3] := Min(b[3], left), b[4] := Max(b[4], right)
+            else
+                bands.Push([from, to, left, right])
+        }
+        y += step
+    }
+    return bands
+}
+
 ; Every letter is closed in by its black outline, so it is a separate shape.
 ; Keeps shapes with the height of label letters and joins neighbours into lines.
 LetterLines(shot, x0, y0, w, h, s) {
-    runs := [], parent := [], prev := []
-    y := 0
+    runs := [], parent := [], prev := [], bands := LetterBands(shot, x0, y0, w, h, s), at := 1
+    if !bands.Length
+        return []
+    y := bands[1][1]
     while y < h {
-        p := shot.bits + ((y0 + y) * shot.w + x0) * 4
-        row := [], start := -1, x := 0
-        while x < w {
+        ; past this part: go on with the next one, which has nothing to do with the rows above it
+        if y > bands[at][2] {
+            if (at += 1) > bands.Length
+                break
+            y := bands[at][1], prev := []
+        }
+        x := bands[at][3], end := bands[at][4], p := shot.bits + ((y0 + y) * shot.w + x0 + x) * 4
+        row := [], start := -1
+        while x <= end {
             c := NumGet(p, "uint")
             if ((c >> 16) & 255) < 100 and ((c >> 8) & 255) < 85 and (c & 255) < 120 {
                 if start >= 0
@@ -3012,7 +3081,7 @@ LetterLines(shot, x0, y0, w, h, s) {
             p += 4, x += 1
         }
         if start >= 0
-            row.Push([start, w - 1, y, 0])
+            row.Push([start, end, y, 0])
         ; connect with the runs of the row above
         k := 1
         for r in row {
@@ -3042,8 +3111,12 @@ LetterLines(shot, x0, y0, w, h, s) {
     ; sorted from left to right
     order := "", letters := Map()
     for i, q in shapes {
-        high := q.y1 - q.y0 + 1, wide := q.x1 - q.x0 + 1
-        if high >= 14 * s and high <= 29 * s and wide >= 2 * s and wide <= 34 * s
+        high := q.y1 - q.y0 + 1, wide := q.x1 - q.x0 + 1, cut := false
+        ; it goes on outside the part that was looked at, so it is much higher than a letter
+        for b in bands
+            if q.y0 >= b[1] and q.y1 <= b[2]
+                cut := (q.y0 = b[1] and b[1] > 0) or (q.y1 = b[2] and b[2] < h - 1) or (q.x0 = b[3] and b[3] > 0) or (q.x1 = b[4] and b[4] < w - 1)
+        if !cut and high >= 14 * s and high <= 29 * s and wide >= 2 * s and wide <= 34 * s
             letters[i] := q, order .= q.x0 "." i "`n"
     }
     lines := []
@@ -5232,6 +5305,158 @@ HueOf(c, strong := 0.45) {
     return Mod(Floor((hue < 0 ? hue + 6 : hue) * 6), 36) + 1
 }
 
+; What moved between two pictures: animals walk around, trees and rocks don't. The scope sways a few
+; pixels all the time, so first it finds out how far, and lays the pictures over each other.
+; Same list as GroundThings. 0 = the whole picture changed. shot becomes the second picture
+MovingThings(id, &shot) {
+    static step := 8, old := Buffer(1), y0 := 400, y1 := 1205
+    w := shot.w, high := shot.h, s := w / 2560, t := high / 1369, top := Round(y0 * t), size := (Round(y1 * t) - top + 1) * w * 4
+    if old.Size != size
+        old := Buffer(size)
+    DllCall("RtlMoveMemory", "ptr", old, "ptr", shot.bits + top * w * 4, "uptr", size)
+    Pause2(110, id)
+    shot := Look(id)
+    if shot.w != w or shot.h != high
+        return 0
+    ; the same place in both: how far into the old and the new picture
+    from := old.Ptr, to := shot.bits + top * w * 4, spots := [], y := 440
+    while y < 1170 {
+        x := 850 + Mod(y, 3) * 17
+        while x < 1720 {
+            ; not the crosshair, and not the word above an animal
+            if Abs(x - 1280) > 20 and Abs(y - 684) > 20 and !(Abs(x - 1280) < 140 and y > 480 and y < 700)
+                spots.Push(((Round(y * t) - top) * w + Round(x * s)) * 4)
+            x += 53
+        }
+        y += 41
+    }
+    Off(a, b) => Abs(((a >> 16) & 255) - ((b >> 16) & 255)) + Abs(((a >> 8) & 255) - ((b >> 8) & 255)) + Abs((a & 255) - (b & 255))
+    Cost(move) {
+        sum := 0, q := to + move
+        for at in spots {
+            a := NumGet(from + at, "uint"), b := NumGet(q + at, "uint")
+            if a != b
+                sum += Min(90, Off(a, b))
+        }
+        return sum / spots.Length
+    }
+    sx := 0, sy := 0, least := Cost(0)
+    for far in [4, 2, 1] {
+        cx := sx, cy := sy
+        for d in [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]]
+            if (now := Cost(((cy + d[2] * far) * w + cx + d[1] * far) * 4)) < least
+                least := now, sx := cx + d[1] * far, sy := cy + d[2] * far
+    }
+    near := []
+    for d in [[-3, -3], [0, -3], [3, -3], [-3, 0], [3, 0], [-3, 3], [0, 3], [3, 3]]
+        near.Push((d[2] * w + d[1]) * 4)
+    to += (sy * w + sx) * 4, list := [], all := 0, moved := 0, y := y0 + 12
+    while y < y1 - 12 {
+        half := 530 ** 2 - (y - 684) ** 2, half := half > 0 ? Sqrt(half) : 0
+        row := (Round(y * t) - top) * w, x := 1280 - Floor(half / step) * step
+        ; the crosshair, which is thicker further out
+        if Abs(y - 684) < 14
+            half := 0
+        else if Abs(y - 684) < 24
+            half := Min(half, 270), x := 1280 - Floor(half / step) * step
+        cross := Abs(y - 684) > 270 ? 24 : 13
+        while x < 1280 + half {
+            at := (row + Round(x * s)) * 4, a := NumGet(from + at, "uint"), b := NumGet(to + at, "uint"), all += 1
+            if a != b and Off(a, b) > 70 and Abs(x - 1280) > cross {
+                ; an edge that is only a bit off is the same thing
+                same := false
+                for d in near
+                    if Off(a, NumGet(to + at + d, "uint")) <= 60 {
+                        same := true
+                        break
+                    }
+                if !same {
+                    moved += 1, home := 0
+                    for c in list
+                        if !c.gone and x >= c.x0 - 18 and x <= c.x1 + 18 and y <= c.y1 + 18 {
+                            if !home
+                                home := c
+                            else
+                                home.x0 := Min(home.x0, c.x0), home.x1 := Max(home.x1, c.x1), home.y0 := Min(home.y0, c.y0), home.y1 := Max(home.y1, c.y1), home.n += c.n, c.gone := true
+                        }
+                    if home
+                        home.x0 := Min(home.x0, x), home.x1 := Max(home.x1, x), home.y1 := Max(home.y1, y), home.n += 1
+                    else
+                        list.Push({ x0: x, x1: x, y0: y, y1: y, n: 1, gone: false })
+                }
+            }
+            x += step
+        }
+        y += step
+    }
+    if moved > all * 0.2
+        return 0
+    things := []
+    for c in list {
+        wide := c.x1 - c.x0 + step, tall := c.y1 - c.y0 + step
+        if !c.gone and c.n >= 7 and wide >= 24 and tall >= 32 and wide <= 420 and tall <= 420
+            things.Push({ x: (c.x0 + c.x1) / 2, y: (c.y0 + c.y1) / 2, w: wide, h: tall, top: c.y0, n: c.n })
+    }
+    return things
+}
+
+; Goes straight to what walks around in the zone, the closest first. Straight ahead before the sides.
+; Same results as LookForIndex
+VisitMoving(id, turn) {
+    py := indexZone = 1 ? 380 : 170, near := viewX > 0 ? 430 : -430
+    for vx in [0, 0, near, -near] {
+        ViewTo(vx, py, id)
+        Pause2(SettleTime + 30, id)
+        shot := Look(id)
+        if ScreenKind(shot) != "scope" {
+            if !InScope(id)
+                return -1
+            continue
+        }
+        if !(list := MovingThings(id, &shot))
+            continue
+        end := FloorEnd(shot), drawn := []
+        for q in list {
+            ; a very tall one goes on into something that moves behind it, so stay close to its feet
+            q.fx := viewX * pxPerCount + q.x - 1280, q.fy := viewY * pxPerCount + (q.h > 200 ? q.y + q.h / 2 - 110 : q.y) - 684, q.done := false
+            ; its feet are past the end of the floor, so it walks in the next zone
+            if end and q.y + q.h / 2 < end - 20
+                q.done := true
+            ; any animal is fine for the mystery hunt
+            else if !pickMystery.Value and (q.like := LooksNeeded(shot, q)) < 0.5
+                q.done := true
+            drawn.Push(["box", q.x - q.w / 2, q.y - q.h / 2, q.w, q.h, q.done ? "" : "Moves", q.done ? 0x8A8F99 : 0x47E557])
+        }
+        Esp("things", 1800, drawn, true)
+        loop Min(6, list.Length) {
+            best := 0
+            for q in list
+                if !q.done {
+                    q.far := Sqrt((q.fx - viewX * pxPerCount) ** 2 + (q.fy - viewY * pxPerCount) ** 2) - (pickMystery.Value ? Min(q.h, 150) : q.like * 1500)
+                    if !best or q.far < best.far
+                        best := q
+                }
+            if !best
+                break
+            best.done := true
+            ; a wide one can be two animals next to each other, so then it also looks at both sides
+            for part in best.w < (pickMystery.Value ? 200 : 88) ? [0] : [0, -0.27, 0.27] {
+                MoveMouseBy(Round((best.fx + best.w * part) / pxPerCount) - viewX, Round(best.fy / pxPerCount) - viewY, id)
+                if rank := LookForIndex(id, turn, end and best.h <= 200 ? best.fy - best.h / 2 : "")
+                    return rank
+            }
+            ; it walked on
+            shot := Look(id)
+            if !FindLabel(shot) and now := NearThing(shot, 1280, 684, 110, best.h) {
+                MoveMouseBy(Round((now.x - 1280) / pxPerCount), Round((now.y - 684) / pxPerCount), id)
+                if rank := LookForIndex(id, turn)
+                    return rank
+            }
+        }
+    }
+    return 0
+}
+
 ; Goes to the things standing on the ground, the ones that look most like a missing animal first.
 ; Small animals are easily missed by only sweeping. Same results as LookForIndex
 VisitThings(id, turn, visited) {
@@ -5478,28 +5703,47 @@ AimThing(id, rank, label, seenAt, atX, atY) {
             return false
         s := shot.w / 2560, baseX := viewX * pxPerCount - 1280, baseY := viewY * pxPerCount - 684
         label := FindLabel(shot)
-        if label and label.rank != rank
+        ; another animal got in front. The mystery hunt takes that one just as well
+        if label and label.rank != rank and !pickMystery.Value
             label := 0
         guessX := x + speed * Min(500, at - lastAt)
         ; lost for a moment: it may have turned around, so look wider from where it was
         thing := missed < 3 ? NearThing(shot, guessX - baseX, y - baseY, high ? 90 : 120, high, label) : NearThing(shot, x - baseX, y - baseY, 200, high, label)
+        ; trees and rocks can have the colors of an animal. The word is always right above the middle of it,
+        ; so a thing somewhere else is not the animal, and without the word it must be right where it should be by now
+        if thing and (thing.w > 200 or (label ? Abs(thing.x - label.x / s) > 30 or Abs(thing.top - label.y * 1369 / shot.h - 14) > 45 : Abs(thing.x - guessX + baseX) > 45))
+            thing := 0
         ; the crosshair was on this thing without a label, so it is not the animal
         if label
             blind := 0
         else if blind >= 2
             thing := 0
         if !thing and !label {
-            if (missed += 1) > 10
+            if (missed += 1) > 8
                 break
+            ; what moves close to where it was is most likely the same animal
+            if (missed = 1 or missed = 5) and moving := MovingThings(id, &shot) {
+                best := 0, baseX := viewX * pxPerCount - 1280, baseY := viewY * pxPerCount - 684
+                for q in moving
+                    if (far := Abs(q.x + baseX - guessX) + Abs(q.y + baseY - y)) < 260 and (!best or far < best.far)
+                        q.far := far, best := q
+                if best {
+                    x := best.x + baseX, y := (best.h > 200 ? best.y + best.h / 2 - 110 : best.y - best.h * 0.05) + baseY, speed := 0, track := [], lastAt := A_TickCount, high := 0
+                    MoveMouseBy(Round(x / pxPerCount) - viewX, Round(y / pxPerCount) - viewY, id)
+                    Pause2(SettleTime + 15, id)
+                    continue
+                }
+            }
             ; search around where it should be by now, as the label only shows with the crosshair on it
             if missed > 1
-                MoveMouseBy(Round((guessX - baseX - 1280 + [0, 0, 35, -35, 70, -70, 105, -105, 0, 0, 0][missed]) / pxPerCount), Round((y - baseY - 684) / pxPerCount), id)
+                MoveMouseBy(Round((guessX - baseX - 1280 + [0, 0, 35, -35, 70, -70, 105, -105][missed]) / pxPerCount), Round((y - baseY - 684) / pxPerCount), id)
             Pause2(missed > 1 ? SettleTime + 15 : 40, id)
             continue
         }
         missed := 0, tries += 1
         nowX := (thing ? thing.x : label.x / s) + baseX
-        nowY := (thing ? thing.top + thing.h * 0.45 : label.y * 1369 / shot.h + 50) + baseY
+        ; the word only shows while the crosshair is on the animal, so this height is fine already
+        nowY := (thing ? thing.top + thing.h * 0.45 : Max(684, label.y * 1369 / shot.h + 50)) + baseY
         ; the speed over the last half second, one look alone is too rough
         track.Push({ x: nowX, at: at })
         while track.Length > 2 and at - track[1].at > 550
@@ -5508,7 +5752,9 @@ AimThing(id, rank, label, seenAt, atX, atY) {
         x := nowX, y := nowY, lastAt := at, high := thing ? thing.h : high
         off := x - baseX - 1280 + speed * (A_TickCount - at + ClickDelay), offY := y - baseY - 684
         EspAim(1280 + off, 684 + offY, rank, thing)
-        fineX := thing ? Max(9, Min(30, thing.w * 0.2)) : 22, fineY := thing ? Max(12, thing.h * 0.25) : 28
+        ; a fast one is hard to get right in the middle, so after a while a bit off is fine too
+        wide := A_TickCount - start > 500 ? 0.32 : 0.2
+        fineX := thing ? Max(9, Min(30, thing.w * wide)) : 22, fineY := thing ? Max(12, thing.h * 0.25) : 28
         if tries >= 2 and Abs(off) <= fineX and Abs(offY) <= fineY {
             ; the label proves that nothing is in the way
             if label {
@@ -5528,7 +5774,7 @@ AimThing(id, rank, label, seenAt, atX, atY) {
         ; a picture taken too soon still shows the old view
         Pause2(SettleTime + 15, id)
     }
-    LogRun("Lost it while aiming (" (blind > 6 ? "no label on it" : missed > 10 ? "walked away" : "took too long") ", " tries " looks)")
+    LogRun("Lost it while aiming (" (blind > 6 ? "no label on it" : missed > 8 ? "walked away" : "took too long") ", " tries " looks)")
     SaveLost(rank)
     return false
 }
@@ -5559,6 +5805,8 @@ FindForIndex(id) {
         py := rows[Mod(sweep - 1, rows.Length) + 1]
         if sweep = 1
             Say(phase), visited := []
+        if rank := VisitMoving(id, (sweep - 1) // rows.Length + 1)
+            return Max(0, rank)
         if rank := VisitThings(id, (sweep - 1) // rows.Length + 1, visited)
             return Max(0, rank)
         side := viewX > 0 ? -1 : 1
@@ -5612,7 +5860,8 @@ IndexPick(animal, turn) {
 }
 
 ; Returns the rarity it shot, 0 to keep looking, or -1 when the scope closed
-LookForIndex(id, turn) {
+; top = how high the top of the walking animal is that the scope was pointed at, in the field
+LookForIndex(id, turn, top := "") {
     Pause2(SettleTime, id)
     shot := Look(id)
     if ScreenKind(shot) != "scope" {
@@ -5625,9 +5874,11 @@ LookForIndex(id, turn) {
         return 0
     rank := label.rank, s := shot.w / 2560
     seenAt := A_TickCount, atX := viewX * pxPerCount + label.x / s - 1280, atY := viewY * pxPerCount + label.y * 1369 / shot.h - 684 + 50
+    ; the word is right above that animal, and its feet were seen on the floor of this zone
+    here := top != "" and Abs(label.y * 1369 / shot.h - 684 + viewY * pxPerCount - top + 14) < 40
     if pickMystery.Value {
         ; anything goes, as long as it stands in the area. Not forever, in case the floor was misread
-        if turn < 6 and OnOtherFloor(shot, label)
+        if turn < 6 and !here and OnOtherFloor(shot, label)
             return 0
         LogRun("Going for the first one: " RankNames[rank])
         return AimThing(id, rank, label, seenAt, atX, atY) ? rank : 0
@@ -5649,7 +5900,7 @@ LookForIndex(id, turn) {
     if !pick
         return 0
     ; animals of the zone before it can look the same. Not forever, in case the floor was misread
-    if turn < 6 and OnOtherFloor(shot, label) {
+    if turn < 6 and !here and OnOtherFloor(shot, label) {
         LogRun("Looks like " pick ", but it stands in another zone")
         return 0
     }
