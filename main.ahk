@@ -97,6 +97,7 @@ sellFails := 0
 indexZone := 0         ; Index hunt: the zone it is filling now. Mystery hunt: the area you picked
 zoneFloor := 0         ; the hue of the floor in the zone it is hunting in, 0 = not known
 FloorHues := [12, 9, 6.5]    ; the floors of Farm, Forest and Savanna, measured in the game
+FarFloors := Map(17, 18, 18, 29.5, 19, 21)    ; the same for Myth, Alien Planet and Subzero. Only to zoom there
 KnownLike := 0.85            ; an animal with colors from the game is this much like itself or more
 indexNeed := []        ; the animals still missing in it
 indexCheck := true     ; look in the index before the next shot
@@ -1744,7 +1745,7 @@ LookForSpawn(id, rare) {
     if ScreenKind(shot) != "scope"
         return InScope(id) ? 0 : -1
     label := FindLabel(shot)
-    if !label or label.rank != rare.rank or OtherSpecies(shot, label, rare.animal)
+    if !label or label.rank != rare.rank or OtherSpecies(shot, label, rare.animal, rare.end - A_TickCount > 25000)
         return 0
     s := shot.w / 2560, seenAt := A_TickCount, x := viewX * pxPerCount + label.x / s - 1280, y := viewY * pxPerCount + label.y * 1369 / shot.h - 684 + 50
     if luckyRanks.Has(rare.rank) and luckyRanks[rare.rank].Value {
@@ -1758,23 +1759,101 @@ LookForSpawn(id, rare) {
     return AimThing(id, rare.rank, label, seenAt, x, y) ? rare.rank : 0
 }
 
-; true when the animal under this word is clearly not the announced one. Only asked where more than one
-; kind of this rarity lives, and in doubt it is shot
-OtherSpecies(shot, label, wanted) {
-    if wanted = "" or NoLooks.Has(wanted)
-        return false
-    kinds := Map()
+; Does the animal under this word stand on the floor of the zone it zoomed to? 1 = yes, -1 = no, it is in the
+; zone behind it, 0 = cannot tell. Behind it there is a strip of the other floor between its feet and the
+; edge of this zone. An animal on this floor covers that edge
+OnThisFloor(shot, label) {
+    if !zoneFloor or !(end := FloorEnd(shot))
+        return 0
+    IsFloor(x, y) => (h := HueOf(At(shot, x, y), 0.3)) and HueGap(h, zoneFloor) <= 2
+    ; the exact edge
+    loop 25 {
+        n := 0
+        loop 56
+            n += IsFloor(1000 + A_Index * 10, end)
+        if n >= 17
+            break
+        end += 3
+    }
+    ; the crosshair is on the animal and below the edge, so it is not behind it
+    if end < 690
+        return 1
+    ; the two shades that most of the floor behind the edge has
+    mid := label.x * 2560 / shot.w, colors := [], shades := []
+    for side in [-1, 1]
+        loop 12
+            for up in [12, 20, 28]
+                colors.Push(At(shot, mid + side * (60 + A_Index * 15), end - up))
+    Alike(a, b) => Abs(((a >> 16) & 255) - ((b >> 16) & 255)) < 22 and Abs(((a >> 8) & 255) - ((b >> 8) & 255)) < 22 and Abs((a & 255) - (b & 255)) < 22
+    loop 2 {
+        best := 0, most := 0
+        for c in colors {
+            n := 0
+            for d in colors
+                n += Alike(c, d)
+            if n > most and !(shades.Length and Alike(c, shades[1]))
+                most := n, best := c
+        }
+        if most >= colors.Length * 0.15 and HueGap(HueOf(best, 0.3), zoneFloor) > 2
+            shades.Push(best)
+    }
+    if !shades.Length
+        return 0
+    ; rows with nearly nothing but the floor behind it, right under the animal
+    run := 0, y := Max(692, label.y * 1369 / shot.h + 40)
+    while y < end - 3 {
+        n := 0, all := 0, dx := -30
+        while dx <= 30 {
+            if Abs(mid + dx - 1280) > 6 {
+                c := At(shot, mid + dx, y), all += 1
+                for q in shades
+                    if Alike(c, q) {
+                        n += 1
+                        break
+                    }
+            }
+            dx += 4
+        }
+        run := n >= all * 0.75 ? run + 1 : 0
+        if run >= 4
+            return -1
+        y += 3
+    }
+    ; something else can be in front of the edge there, so then its colors have to tell
+    return 0
+}
+
+; true when the animal under this word is not the announced one. The zones before and behind it are in view
+; too, with animals of the same rarity. early = there is still time, so an animal on another floor is left alone
+OtherSpecies(shot, label, wanted, early := false) {
+    floor := OnThisFloor(shot, label), here := Map(), around := Map()
+    ; the floor of the zone in front can be in view too
+    if early and (floor = -1 or FloorUnder(shot, label) = -1)
+        return true
     for a in Animals
-        if a.zone = zone and a.rank = label.rank
-            kinds[a.name] := true
-    if kinds.Count < 2
+        if a.rank = label.rank and Abs(a.zone - zone) <= 1 {
+            around[a.name] := true
+            if a.zone = zone
+                here[a.name] := true
+        }
+    ; the only one of its rarity on this floor
+    if floor = 1 and here.Count < 2
+        return false
+    if wanted = "" or NoLooks.Has(wanted) or around.Count < 2
         return false
     animal := { rank: label.rank, looks: 0, votes: Map() }
     Recognize(shot, label, animal)
-    if !(best := Guess(animal)) or best.name = wanted
-        return false
+    if floor = 1
+        for name in around
+            if !here.Has(name) and animal.votes.Has(name)
+                animal.votes.Delete(name)
+    ; which of the others it is does not matter, so two that are close to each other are no doubt
+    best := 0
+    for name, p in animal.votes
+        if name != wanted
+            best := Max(best, p)
     ; colors from a menu picture say less
-    return animal.votes[best.name] - animal.votes.Get(wanted, 0) >= (RealLooks.Has(wanted) ? 0.1 : 0.2)
+    return best >= 0.4 and best - animal.votes.Get(wanted, 0) >= (RealLooks.Has(wanted) ? 0.1 : 0.2)
 }
 
 ; ---------- LUCKY SNIPE ----------
@@ -2107,7 +2186,7 @@ GoToRange(id) {
             continue
         }
         ; E leaves the scope. Only when it is really open, as the key does other things at home
-        if kind = "scope" and A_TickCount - pressed > 3000 and ScopeZoom(shot) >= 0 and InScope(id) {
+        if kind = "scope" and A_TickCount - pressed > 3000 and ZoomBar(shot) and InScope(id) {
             Say("Leaving the scope...")
             Send "{e down}"
             Sleep 60
@@ -4098,7 +4177,7 @@ ReadZoneName(shot) {
 ; Animals with this rarity in your zone and the one before it: the ones in view at max range
 ; An index hunt stands at the start of another zone, so it sees that one and the one behind it
 Candidates(rank) {
-    list := [], last := zone, first := zone - 1
+    list := [], last := chaseZone ? zone + 1 : zone, first := zone - 1
     if !chaseZone and indexZone and (pickMystery.Value or (pickIndex.Value and indexNeed.Length))
         ; in the index also the zone before, as its animals stand right in front of you
         first := pickMystery.Value ? indexZone : Max(1, indexZone - 1), last := Min(indexZone + 1, zone ? zone : 99)
@@ -4328,7 +4407,7 @@ FinishCatch(id) {
         shot := Look(id)
         kind := ScreenKind(shot)
         ; next to a dark cave the movie looks like the scope, so the zoom bar must be there too
-        scopes := kind = "scope" and !movie and ScopeZoom(shot) >= 0 ? scopes + 1 : 0
+        scopes := kind = "scope" and !movie and ZoomBar(shot) ? scopes + 1 : 0
         if scopes >= 3 and A_TickCount - start > 3000
             return
         if kind = "movie" {
@@ -6427,16 +6506,52 @@ RewardButton(shot, win) {
 DarkInk(c) => Brightest(c) < 90 ? 0 : 255
 
 ; ---- looking at one zone ----
-; How far the scope is zoomed: 0 = all the way out, 1 = max range, -1 = cannot see the bar
-ScopeZoom(shot) {
+; Is there a zoom bar at all? Only the scope has one
+ZoomBar(shot) {
     y := 420
     while y < 900 {
-        c := At(shot, 126, y)
-        if ((c >> 16) & 255) > 170 and ((c >> 8) & 255) < 140 and (c & 255) < 120
-            return Max(0, Min(1, (KnobLow - y) / (KnobLow - KnobHigh)))
+        if RedBar(At(shot, 126, y))
+            return true
         y += 2
     }
+    return false
+}
+RedBar(c) => ((c >> 16) & 255) > 170 and ((c >> 8) & 255) < 140 and (c & 255) < 120
+
+; How far the scope is zoomed: 0 = all the way out, 1 = max range, -1 = cannot see the knob
+; It looks for the whole red ring. The chat can write right over it, and then a single line of pixels
+; finds the bar below the knob, which looks like a zoom that is a few zones off
+ScopeZoom(shot) {
+    static ring := ZoomRing()
+    k := shot.h / 1369, cx := 122.7 * shot.w / 2560
+    ; the open chat makes it darker
+    for look in [[60, 150, 8], [28, 60, 10]] {
+        most := 0, sum := 0, n := 0, y := KnobHigh + 22
+        while y < KnobLow + 78 {
+            hits := 0
+            for p in ring {
+                c := Pixel(shot.bits, shot.w, shot.h, cx + p[1] * k, (y + p[2]) * k), red := (c >> 16) & 255
+                hits += red > look[2] and red - Max((c >> 8) & 255, c & 255) >= look[1]
+            }
+            if hits > most
+                most := hits, sum := 0, n := 0
+            if hits = most and hits
+                sum += y, n += 1
+            y += 1
+        }
+        if most >= look[3]
+            return Max(0, Min(1, (KnobLow - sum / n + 37) / (KnobLow - KnobHigh)))
+    }
     return -1
+}
+
+; Places on the ring, away from the bar behind it
+ZoomRing() {
+    list := []
+    for a in [40, 55, 70, 90, 110, 125, 140]
+        for side in [-1, 1]
+            list.Push([side * 30 * Sin(a * 0.0174533), -30 * Cos(a * 0.0174533)])
+    return list
 }
 
 ; Goes to the zone of the index hunt without zooming to max range first. The scope opens zoomed
@@ -6534,8 +6649,8 @@ ZoomToZone(id, target) {
         sure := name = target or (sure and !name)
         if target = 1 ? now < 0.006 : (name = target or !name) and (Abs(now - goal) < 0.003 or (spot >= target - (sure ? 0.32 : 0) and spot <= target + (sure ? 0.42 : 0.35))) {
             shot := Look(id)
-            if target = 1 or borders >= 4 or !BorderBelow(shot) {
-                zoneFloor := KnownFloor(target) || MeasureFloor(shot, target)
+            if target = 1 or borders >= 4 or !(BorderBelow(shot) or StillBefore(shot, target, spot)) {
+                zoneFloor := KnownFloor(target) || FarFloors.Get(target, 0) || MeasureFloor(shot, target)
                 return true
             }
             ; the floor close by is still the zone before it: a bit further
@@ -6582,6 +6697,15 @@ ZoomStep(id, closer, ms, wheel) {
 }
 
 ; The zoom once it stands still, and the zone named at the top (0 = no name there)
+; true when the floor in front is still the one of the zone before, so the border is further away
+StillBefore(shot, target, spot) {
+    if spot >= target + 0.3 or !(here := FloorHue(shot, 905))
+        return false
+    if floor := FarFloors.Get(target, 0)
+        return HueGap(here, floor) > 2.5
+    return spot < target and (next := FloorHue(shot, 760)) and HueGap(here, next) > 3
+}
+
 ; true when the floor close by has another color than the floor in the middle, so the border
 ; between two zones is in view. Only when the scope looks straight ahead
 BorderBelow(shot) {
