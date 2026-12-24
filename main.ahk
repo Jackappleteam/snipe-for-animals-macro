@@ -946,7 +946,7 @@ Scan() {
     if state != "running" or !WinActive(Roblox)
         return
 
-    DllCall("SetCursorPos", "int", shot.x + bubble.x, "int", shot.y + bubble.y)
+    DllCall("SetCursorPos", "int", Round(shot.x + bubble.x * shot.k), "int", Round(shot.y + bubble.y * shot.k))
     EspClick(bubble.x * 2560 / shot.w, bubble.y * 1369 / shot.h)
     ; Roblox can miss an instant move, so nudge the mouse by one pixel
     DllCall("mouse_event", "uint", 1, "int", 1, "int", 0, "uint", 0, "uptr", 0)
@@ -1438,7 +1438,7 @@ DarkShare(shot, spots, limit) {
     dark := 0, seen := 0
     try {
         ui.GetPos(&mx, &my, &mw, &mh)
-        mx -= shot.x, my -= shot.y
+        mx := (mx - shot.x) / shot.k, my := (my - shot.y) / shot.k, mw /= shot.k, mh /= shot.k
     } catch
         mx := -9999, my := 0, mw := 0, mh := 0
     for p in spots {
@@ -1493,7 +1493,7 @@ TurnCamera(dx, dy, id) {
 
 ClickAt(shot, x, y) {
     EspClick(x, y)
-    DllCall("SetCursorPos", "int", Round(shot.x + x * shot.w / 2560), "int", Round(shot.y + y * shot.h / 1369))
+    DllCall("SetCursorPos", "int", Round(shot.x + x * shot.w * shot.k / 2560), "int", Round(shot.y + y * shot.h * shot.k / 1369))
     DllCall("mouse_event", "uint", 1, "int", 1, "int", 0, "uint", 0, "uptr", 0)
     DllCall("mouse_event", "uint", 1, "int", -1, "int", 0, "uint", 0, "uptr", 0)
     Sleep 30
@@ -1530,7 +1530,7 @@ LeaveRange(id) {
 LookDown(id) {
     shot := Look(id)
     ; the mouse must be over the game, not over a button
-    DllCall("SetCursorPos", "int", Round(shot.x + shot.w * 0.3), "int", Round(shot.y + shot.h * 0.7))
+    DllCall("SetCursorPos", "int", Round(shot.x + shot.w * shot.k * 0.3), "int", Round(shot.y + shot.h * shot.k * 0.7))
     TurnCamera(0, 900, id)
     Pause2(120, id)
     loop 4 {
@@ -4127,7 +4127,7 @@ InIndex(shot, win, x, y) => At(shot, win.x + x * win.k, win.y + y * win.ky)
 IndexScroll(id, win, down, steps) {
     ; the mouse must be over the list
     if shot := lastShot {
-        DllCall("SetCursorPos", "int", Round(shot.x + (win.x + 660 * win.k) * shot.w / 2560), "int", Round(shot.y + (win.y + 530 * win.ky) * shot.h / 1369))
+        DllCall("SetCursorPos", "int", Round(shot.x + (win.x + 660 * win.k) * shot.w * shot.k / 2560), "int", Round(shot.y + (win.y + 530 * win.ky) * shot.h * shot.k / 1369))
         DllCall("mouse_event", "uint", 1, "int", 1, "int", 0, "uint", 0, "uptr", 0)
         DllCall("mouse_event", "uint", 1, "int", -1, "int", 0, "uint", 0, "uptr", 0)
         Pause2(30, id)
@@ -5278,6 +5278,9 @@ InNoClickZone(fx, fy) {
 }
 
 ; Copies the Roblox picture into memory. Returns its pixels, size and screen position.
+; With a Windows display scale like 150% or 200% Roblox draws its words and buttons that much larger.
+; The picture is shrunk back to 100%, so they always have the size the macro knows. k = how many
+; pixels of the screen one pixel of the picture is
 Capture(hwnd) {
     static dc := 0, bmp := 0, bits := 0, w := 0, h := 0
     rc := Buffer(16, 0), pt := Buffer(8, 0)
@@ -5286,24 +5289,38 @@ Capture(hwnd) {
     cw := NumGet(rc, 8, "int"), ch := NumGet(rc, 12, "int")
     if cw < 200 or ch < 200
         return 0
+    k := ScreenScale(hwnd), pw := Round(cw / k), ph := Round(ch / k)
     if !dc
         dc := DllCall("CreateCompatibleDC", "ptr", 0, "ptr")
-    if cw != w or ch != h {
+    if pw != w or ph != h {
         info := Buffer(40, 0)
-        NumPut("uint", 40, "int", cw, "int", -ch, "ushort", 1, "ushort", 32, info)
+        NumPut("uint", 40, "int", pw, "int", -ph, "ushort", 1, "ushort", 32, info)
         new := DllCall("CreateDIBSection", "ptr", dc, "ptr", info, "uint", 0, "ptr*", &newBits := 0, "ptr", 0, "uint", 0, "ptr")
         if !new
             return 0
         DllCall("SelectObject", "ptr", dc, "ptr", new)
         if bmp
             DllCall("DeleteObject", "ptr", bmp)
-        bmp := new, bits := newBits, w := cw, h := ch
+        bmp := new, bits := newBits, w := pw, h := ph
     }
     sx := NumGet(pt, 0, "int"), sy := NumGet(pt, 4, "int")
     screen := DllCall("GetDC", "ptr", 0, "ptr")
-    ok := DllCall("BitBlt", "ptr", dc, "int", 0, "int", 0, "int", w, "int", h, "ptr", screen, "int", sx, "int", sy, "uint", 0xCC0020)
+    if k = 1
+        ok := DllCall("BitBlt", "ptr", dc, "int", 0, "int", 0, "int", w, "int", h, "ptr", screen, "int", sx, "int", sy, "uint", 0xCC0020)
+    else {
+        ; 4 = HALFTONE, which mixes the pixels instead of leaving some out
+        DllCall("SetStretchBltMode", "ptr", dc, "int", 4), DllCall("SetBrushOrgEx", "ptr", dc, "int", 0, "int", 0, "ptr", 0)
+        ok := DllCall("StretchBlt", "ptr", dc, "int", 0, "int", 0, "int", w, "int", h, "ptr", screen, "int", sx, "int", sy, "int", cw, "int", ch, "uint", 0xCC0020)
+    }
     DllCall("ReleaseDC", "ptr", 0, "ptr", screen)
-    return ok ? { bits: bits, w: w, h: h, x: sx, y: sy } : 0
+    return ok ? { bits: bits, w: w, h: h, x: sx, y: sy, k: k } : 0
+}
+
+; The display scale of the monitor Roblox is on: 1 for 100%, 2 for 200%
+ScreenScale(hwnd) {
+    monitor := DllCall("MonitorFromWindow", "ptr", hwnd, "uint", 2, "ptr"), dpi := 96
+    try DllCall("shcore\GetDpiForMonitor", "ptr", monitor, "int", 0, "uint*", &dpi, "uint*", &other := 0)
+    return dpi > 96 ? dpi / 96 : 1
 }
 
 ; Looks for a purple circle with a black ring and a yellow hand in the middle.
