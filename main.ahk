@@ -34,7 +34,8 @@ RejoinWait := [5, 15, 30, 60, 120, 300, 600, 600, 900, 900]    ; seconds to wait
 AwayTime   := 20000    ; ms without your mouse and keyboard before it brings Roblox back by itself
 SellAlong  := 0.448    ; the sell box is this far past the end of the line, as part of its length
 SellAside  := 0.217    ; and this far to your side of it
-RangeAlong := 0.117    ; the circle of your shooting range is this far back from where you appear on your plot, away from the sell stand
+RangeCircle := 0.061   ; how big the circle of your shooting range is: from its middle to its edge, as part of the length of the line
+RangeAlong := 0.117    ; only if it cannot see that circle: it is about this far back from where you appear, away from the sell stand
 RangeAside := 0.036    ; and this far toward the line, both as part of the length of the line
 KnobLow    := 840      ; top of the red zoom knob when zoomed out, in a 1369 high window
 KnobHigh   := 429      ; and at max range
@@ -1336,14 +1337,19 @@ ParseSpawn(text) {
         return 0
     head := RegExReplace(SubStr(text, 1, at - 1), "[IL]S$")    ; "... is"
     tail := RegExReplace(SubStr(text, at + 8), "^G?[IL]N")     ; "in ..."
-    animal := NameAt(head, Animals, true), place := NameAt(tail, Zones, false)
-    if !animal and !place
+    ; "Ascended Ice Shark": the rarity and the name together, and only of an animal that lives there. The name
+    ; alone can be a part of another one, like Shark
+    place := NameAt(tail, Zones, false), full := [], which := []
+    for i, a in Animals
+        if (!place or a.zone = place) and a.rank <= rankBoxes.Length
+            full.Push(RankNames[a.rank] a.name), which.Push(i)
+    if at := NameAt(head, full, true)
+        return { rank: Animals[which[at]].rank, animal: Animals[which[at]].name, zone: Animals[which[at]].zone }
+    if !place
         return 0
-    name := animal ? Animals[animal].name : ""
-    ; "An Eternal" stands before the name, and after "A" when the name is not known. The A can be lost
-    rank := animal ? NameAt(SubStr(head, 1, -StrLen(RegExReplace(name, "[^A-Za-z]"))), RankNames, true) : NameAt(RegExReplace(head, "^.*?AN?(?=[A-Z]{4})"), RankNames, false) or NameAt(head, RankNames, false)
-    rank := rank ? rank : animal ? Animals[animal].rank : 0
-    return { rank: rank > rankBoxes.Length ? 0 : rank, animal: name, zone: place ? place : Animals[animal].zone }
+    ; only the rarity then, after "A" or "An". The A can be lost
+    rank := NameAt(RegExReplace(head, "^.*?AN?(?=[A-Z]{4})"), RankNames, false) or NameAt(head, RankNames, false)
+    return { rank: rank > rankBoxes.Length ? 0 : rank, animal: "", zone: place }
 }
 
 ; Which of these names the text ends with (atEnd) or starts with, a few wrong letters counted in. 0 = none
@@ -1540,10 +1546,19 @@ GoToRange(id) {
     ; where to look when stepping on the circle did nothing, in cells next to it. Also steps out and in again
     static around := [[0, 0], [2, 0], [-2, 0], [0, -2], [0, 2], [0, -6], [0, 0], [4, -1], [-4, -1], [0, 4]]
     Say("Going to the shooting range...")
-    start := A_TickCount
-    while ScreenKind(shot := Look(id)) != "home" {
-        if A_TickCount - start > 10000
-            throw HuntStop("Cannot go to the shooting range (I see: " ScreenKind(shot) ")")
+    start := A_TickCount, pressed := 0
+    while (kind := ScreenKind(shot := Look(id))) != "home" {
+        ; a catch can take 20 seconds
+        if A_TickCount - start > 30000
+            throw HuntStop("Cannot go to the shooting range (I see: " kind ")")
+        ; E leaves the scope. Only when it is really open, as the key does other things at home
+        if kind = "scope" and A_TickCount - pressed > 3000 and ScopeZoom(shot) >= 0 and InScope(id) {
+            Say("Leaving the scope...")
+            Send "{e down}"
+            Sleep 60
+            Send "{e up}"
+            pressed := A_TickCount
+        }
         Pause2(200, id)
     }
     if AtRange(shot)
@@ -1567,9 +1582,10 @@ WaitForRange(id, ms) {
     return true
 }
 
-; The dashed circle of your shooting range, in cells. Right after a reset you stand in a known place on
-; your plot, so it works out where the circle is as part of the line, and keeps that: then it stays put
-; while you walk. It is only kept when two looks in a row agree, or after 2 seconds. Returns 0 until then
+; The dashed circle of your shooting range, in cells. Only your own circle shows. It works out where the
+; circle is as part of the line, and keeps that: then it stays put while you walk. It is only kept when two
+; looks in a row agree. Returns 0 until then. If it does not see the circle, it zooms out a few times, and at
+; last it guesses from where you appeared after the reset
 RangeSpot(mark, shot, line, &length) {
     fixed := mark.HasOwnProp("along")
     if !fixed
@@ -1578,9 +1594,27 @@ RangeSpot(mark, shot, line, &length) {
     if fixed
         along := mark.along, aside := mark.aside
     else {
-        dx := 64 - f.near.x, dy := 33.5 - f.near.y
-        along := (dx * f.sx + dy * f.sy) / length - RangeAlong
-        aside := (dx * f.nx + dy * f.ny) / length - RangeAside
+        now := A_TickCount
+        if !mark.HasOwnProp("start")
+            mark.start := now, mark.wheel := now, mark.guess := false
+        if ring := FindCircle(shot, f, length)
+            mark.guess := false, dx := ring.x - f.near.x, dy := ring.y - f.near.y, moveX := 0, moveY := 0
+        else if now - mark.start < 3500 {
+            if now - mark.wheel > 800 {
+                mark.wheel := now
+                loop 4 {
+                    Click "WheelDown"
+                    Sleep 30
+                }
+            }
+            return 0
+        } else {
+            if !mark.guess
+                mark.guess := true, LogRun("Cannot see the circle of the shooting range, so guessing where it is")
+            dx := 64 - f.near.x, dy := 33.5 - f.near.y, moveX := RangeAlong, moveY := RangeAside
+        }
+        along := (dx * f.sx + dy * f.sy) / length - moveX
+        aside := (dx * f.nx + dy * f.ny) / length - moveY
     }
     x := f.near.x + (f.sx * along + f.nx * aside) * length
     y := f.near.y + (f.sy * along + f.ny * aside) * length
@@ -1595,6 +1629,82 @@ RangeSpot(mark, shot, line, &length) {
     }
     Esp("goal", 500, [["ring", x * 20, y * 20, 40, 0, "Shooting range", 0x47E557]])
     return { x: x, y: y }
+}
+
+; Looks for that circle of white dashes from above, on your side of the line (f = LineSides). Its size goes
+; with the length of the line. Every white pixel votes for the places that could be the middle of its
+; circle, and the best ones are checked for dashes all around. Returns x and y in cells, or 0
+FindCircle(shot, f, length) {
+    static angles := []
+    if !angles.Length
+        loop 36
+            angles.Push([Cos(A_Index * 0.17453293), Sin(A_Index * 0.17453293)])
+    cell := shot.w / 128, size := RangeCircle * length * cell
+    if size < 8
+        return 0
+    White(c) => ((c >> 16) & 255) > 185 and ((c >> 8) & 255) > 225 and (c & 255) > 180
+    ; the corners of the part of the field where a circle can be
+    x0 := 1e9, x1 := -1e9, y0 := 1e9, y1 := -1e9
+    for along in [-2, 1]
+        for aside in [0.36, 0.68] {
+            x := (f.near.x + (f.sx * along + f.nx * aside) * length) * cell, y := (f.near.y + (f.sy * along + f.ny * aside) * length) * cell
+            x0 := Min(x0, x), x1 := Max(x1, x), y0 := Min(y0, y), y1 := Max(y1, y)
+        }
+    x0 := Max(Ceil(size), Floor(x0)), x1 := Min(shot.w - Ceil(size), Ceil(x1)), y0 := Max(0, Floor(y0)), y1 := Min(shot.h - 1, Ceil(y1))
+    step := Max(1, Floor(size / 18)), bin := size / 5, votes := Map(), y := y0, thin := Max(3, Round(size * 0.25)) * 4
+    while y <= y1 {
+        p := shot.bits + y * shot.w * 4, x := x0
+        while x <= x1 {
+            ; a dash is thin, at least one way. That leaves out most of what is white
+            if White(NumGet(p + x * 4, "uint")) and !(White(NumGet(p + x * 4 - thin, "uint")) and White(NumGet(p + x * 4 + thin, "uint")))
+                for a in angles {
+                    key := Round((y - a[2] * size) / bin) * 10000 + Round((x - a[1] * size) / bin)
+                    votes[key] := votes.Get(key, 0) + 1
+                }
+            x += step
+        }
+        y += step
+    }
+    order := "", least := 10
+    for key, n in votes
+        if n >= least
+            order .= n "|" key "`n"
+    best := 0, most := 0
+    loop parse Sort(RTrim(order, "`n"), "N R"), "`n" {
+        if A_Index > 15 or A_LoopField = ""
+            break
+        key := Integer(StrSplit(A_LoopField, "|")[2]), cy := Round(key / 10000), cx := key - cy * 10000
+        for part in [0.9, 1, 1.1]
+            if (n := Dashes(cx * bin, cy * bin, size * part)) > most
+                most := n, best := { x: cx * bin, y: cy * bin }
+    }
+    if !best
+        return 0
+    ; the vote is only good to a few pixels, so try around it
+    cx := best.x, cy := best.y
+    for dy in [-0.8, -0.4, 0, 0.4, 0.8]
+        for dx in [-0.8, -0.4, 0, 0.4, 0.8]
+            for part in [0.9, 1, 1.1]
+                if (n := Dashes(cx + dx * bin, cy + dy * bin, size * part)) > most
+                    most := n, best := { x: cx + dx * bin, y: cy + dy * bin }
+    ; the target in the middle hides a part of it
+    return most >= 15 ? { x: best.x / cell, y: best.y / cell } : 0
+
+    ; in how many of the 36 directions there is a white dash with something else inside and outside of it
+    Dashes(cx, cy, r) {
+        n := 0
+        for a in angles {
+            hit := false
+            for off in [0, -0.05, 0.05]
+                if White(Pixel(shot.bits, shot.w, shot.h, cx + a[1] * r * (1 + off), cy + a[2] * r * (1 + off))) {
+                    hit := true
+                    break
+                }
+            if hit and !White(Pixel(shot.bits, shot.w, shot.h, cx + a[1] * r * 0.78, cy + a[2] * r * 0.78)) and !White(Pixel(shot.bits, shot.w, shot.h, cx + a[1] * r * 1.24, cy + a[2] * r * 1.24))
+                n += 1
+        }
+        return n
+    }
 }
 
 ; ---------- HUNTING ----------
