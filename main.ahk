@@ -4,6 +4,7 @@
 ; ============================================================
 ;  Snipe For Animals Macro
 ;  Pick a macro in the menu, then:
+;  F6 = hide or show the boxes and the log on Roblox, while a macro runs
 ;  F7 = start / stop
 ;  F8 = emergency stop: stops at once and opens the menu again. With nothing running it closes
 ;  Macros only look and click while Roblox is the active window.
@@ -77,6 +78,11 @@ espList := Map()       ; what it draws, by kind
 nowSees := ""          ; which screen the macro thinks it is on
 phase := ""            ; what the hunt is doing now
 lastShot := 0          ; the last picture the hunt looked at
+viewOff := false       ; F6 hid the boxes and the log. Not saved: your settings stay as they are
+spawn := 0             ; a rare animal that was announced and not looked for yet
+spawnTold := []        ; the announcements of the last minute
+chased := 0            ; the announced one that was just shot at, to try once more after a miss
+aimedAt := 0           ; when it last aimed at an animal
 popupAt := 0           ; when a window that got in the way was last closed
 runId := 0
 hookQueue := []        ; lines waiting to be sent to Discord
@@ -97,6 +103,7 @@ indexDone := Map()     ; finished zones whose reward was looked at in this run
 indexShots := 0        ; shots since it last looked in the index
 unlocked := 0          ; Mystery hunt: how many animals the index said you have
 rangeNow := 0          ; your range as last read in the scope, 0 = not read
+realZone := 0          ; the deepest zone by a range number that was really read since the start or a rejoin
 shotColors := 0        ; colors and rarity of the animal that was just shot
 caught := ""           ; name of the animal that was just caught
 needReset := false     ; reset the character before the next walk, as it got stuck
@@ -188,6 +195,8 @@ for rank, name in RankNames {
     box.Value := IniRead(SettingsFile, "Rarities", name, 1)
     rankBoxes.Push(box)
 }
+rareBox := MenuPart("check", "rarity", 440, 101, 172, 26, "Go for rare spawns", { plain: true, click: Flip })
+rareBox.Value := IniRead(SettingsFile, "Hunt", "RareSpawns", 1)
 sightNames := ["Anything ticked"]
 for rank, name in RankNames
     if rank > 1
@@ -244,7 +253,7 @@ logBox := MenuPart("switch", "settings", 220, 113, 530, 42, "Show the log on Rob
 logBox.Value := IniRead(SettingsFile, "Log", "Show", 1)
 recBox := MenuPart("switch", "settings", 220, 155, 530, 42, "Record while it runs", { note: "Saves pictures of the last " RecordRuns " runs, to find out what went wrong", click: Flip })
 recBox.Value := IniRead(SettingsFile, "Record", "Video", 0)
-advBox := MenuPart("switch", "settings", 220, 197, 530, 42, "Advanced mode", { note: "Draws boxes on Roblox around what the macro sees, aims at and clicks", click: Flip })
+advBox := MenuPart("switch", "settings", 220, 197, 530, 42, "Advanced mode", { note: "Boxes on Roblox around what the macro sees, aims at and clicks. F6 hides them", click: Flip })
 advBox.Value := IniRead(SettingsFile, "Advanced", "On", 0)
 hookBox := MenuPart("switch", "settings", 220, 252, 530, 48, "Send the log to Discord", { note: "Posts the same lines in your channel through a webhook", click: ToggleHook })
 hookBox.Value := IniRead(SettingsFile, "Discord", "On", 0)
@@ -280,6 +289,7 @@ SetTimer CheckUpdate, -1500
 SetTimer (*) => CheckUpdate(), 3600000    ; its own function, as one function has only one timer
 
 #HotIf state != "idle" or WinActive(Roblox) or WinActive(ui)
+F6:: ToggleView()
 F7:: (state = "idle") ? StartMacro() : StopAll()
 #HotIf
 F8:: EmergencyStop()
@@ -301,6 +311,7 @@ SaveChoices() {
     IniWrite recBox.Value, SettingsFile, "Record", "Video"
     IniWrite logBox.Value, SettingsFile, "Log", "Show"
     IniWrite advBox.Value, SettingsFile, "Advanced", "On"
+    IniWrite rareBox.Value, SettingsFile, "Hunt", "RareSpawns"
     IniWrite equipBox.Value, SettingsFile, "Equip", "On"
     IniWrite ShotCount(equipEdit), SettingsFile, "Equip", "Every"
     IniWrite sellBox.Value, SettingsFile, "Sell", "On"
@@ -330,7 +341,7 @@ SetState(newState, message) {
         btn.Enabled := idle
     for box in rankBoxes
         box.Enabled := idle
-    for item in [allBtn, noneBtn, sightList, equipBox, equipLess, equipEdit, equipMore, sellBox, sellLess, sellEdit, sellMore]
+    for item in [allBtn, noneBtn, rareBox, sightList, equipBox, equipLess, equipEdit, equipMore, sellBox, sellLess, sellEdit, sellMore]
         item.Enabled := idle
     stopBtn.Enabled := !idle
     status.Text := message
@@ -376,7 +387,7 @@ StartMacro() {
 }
 
 BeginMacro() {
-    global clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots, unlocked, openFirst, needReset
+    global chased, spawnTold, realZone, viewOff, spawn, clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots, unlocked, openFirst, needReset
     if pickHunt.Value and !AnyAllowed() {
         status.Text := "Tick at least one rarity first"
         return
@@ -402,6 +413,7 @@ BeginMacro() {
     }
     openFirst := open
     needReset := false
+    spawn := 0, chased := 0, spawnTold := [], realZone := 0, viewOff := false
     clicks := 0
     hunts := 0, sinceEquip := 0, equipFails := 0, sinceSell := 0, sellFails := 0
     runId += 1
@@ -1235,6 +1247,240 @@ JsonText(text) {
     return out
 }
 
+; ---------- RARE SPAWNS ----------
+; Now and then the game writes at the top "An Eternal Antenna Elk is spawning in Alien Planet!"
+
+; Looks for that line about once a second, never while aiming, and only reads words when the pixels
+; look like a long line of white letters. One that was read in full is not read again for a while
+WatchSpawn(shot) {
+    static next := 0, quiet := 0
+    if A_TickCount < next or A_TickCount - aimedAt < 1000
+        return
+    next := A_TickCount + 1000
+    ; reading the announcement is extra, so it never stops the hunt
+    try {
+        if A_TickCount < quiet {
+            if !SpawnRows(shot)    ; gone
+                quiet := 0
+            return
+        }
+        if found := ReadSpawn(shot) {
+            SpawnSeen(found)
+            if found.rank and found.animal != ""
+                quiet := A_TickCount + 10000
+        }
+    } catch as e
+        LogRun("Could not look for a rare spawn: " e.Message)
+}
+
+; The first and last row near the top with letters on both sides of the middle, or 0. Letters are
+; white with a black edge
+SpawnRows(shot) {
+    h := shot.h, cx := shot.w // 2, half := Round(h * 0.42), reach := Max(3, Round(h / 250))
+    first := 0, last := 0, y := Round(h * 0.03)
+    Dark(x) => Brightest(Pixel(shot.bits, shot.w, shot.h, x, y)) < 70
+    while y <= h * 0.1 {
+        left := 0, right := 0, x := cx - half
+        while x < cx + half {
+            c := Pixel(shot.bits, shot.w, shot.h, x, y)
+            if Min((c >> 16) & 255, (c >> 8) & 255, c & 255) >= 200 and (Dark(x - reach) or Dark(x + reach))
+                if x < cx
+                    left += 1
+                else
+                    right += 1
+            x += 3
+        }
+        if left >= 10 and right >= 10
+            first := first ? first : y, last := y
+        y += Max(3, Round(h * 0.006))
+    }
+    return first ? [first, last] : 0
+}
+
+; { rank, animal, zone } when that line is up, or 0
+ReadSpawn(shot) {
+    if !(rows := SpawnRows(shot))
+        return 0
+    h := shot.h, x := Max(0, shot.w // 2 - Round(h * 0.5)), w := Min(shot.w - x, h)
+    ; close around the letters first, as the bigger "SHOOT AN ANIMAL!" starts right under them. A smaller
+    ; window can need a bit more room
+    for way in [[0.01, 0.014, h < 900 ? 2 : 1], [0.018, 0.022, 2]] {
+        y := rows[1] - Round(h * way[1]), high := rows[2] - y + Round(h * way[2])
+        text := ReadPixels(shot, x, y, w, high, way[3], SpawnInk)
+        if found := ParseSpawn(text)
+            return found
+        ; the name and the zone have their own colors, and some are too dark for that
+        if InStr(StrUpper(text), "SPAWN") {
+            if found := ParseSpawn(ReadPixels(shot, x, y, w, high, way[3], ColorInk))
+                return found
+        } else if StrLen(text) < 12    ; not a long line, so not that one
+            break
+    }
+    return 0
+}
+
+; also keeps the pale colored words
+SpawnInk(c) => 255 - Max(0, Min(255, Round((Min((c >> 16) & 255, (c >> 8) & 255, c & 255) - 40) * 1.5)))
+ColorInk(c) => Brightest(c) >= 140 and !IsSky(c) ? 0 : 255
+
+; The words come in with no spaces and some letters wrong, so they are compared with the names of
+; the animals and the zones. It takes "spawning" and one of the two
+ParseSpawn(text) {
+    text := RegExReplace(StrReplace(StrReplace(StrReplace(StrUpper(text), "0", "O"), "1", "I"), "|", "I"), "[^A-Z]")
+    at := 0, off := 3
+    loop StrLen(text) - 7
+        if (d := WordDistance(SubStr(text, A_Index, 8), "SPAWNING")) < off
+            off := d, at := A_Index
+    if !at
+        return 0
+    head := RegExReplace(SubStr(text, 1, at - 1), "[IL]S$")    ; "... is"
+    tail := RegExReplace(SubStr(text, at + 8), "^G?[IL]N")     ; "in ..."
+    animal := NameAt(head, Animals, true), place := NameAt(tail, Zones, false)
+    if !animal and !place
+        return 0
+    name := animal ? Animals[animal].name : ""
+    ; "An Eternal" stands before the name, and after "A" when the name is not known
+    rank := animal ? NameAt(SubStr(head, 1, -StrLen(RegExReplace(name, "[^A-Za-z]"))), RankNames, true) : NameAt(RegExReplace(head, "^.*?AN?(?=[A-Z]{4})"), RankNames, false)
+    if rank > rankBoxes.Length
+        rank := 0
+    return { rank: rank ? rank : animal ? Animals[animal].rank : 0, animal: name, zone: place ? place : Animals[animal].zone }
+}
+
+; Which of these names the text ends with (atEnd) or starts with, a few wrong letters counted in. 0 = none
+NameAt(text, names, atEnd) {
+    best := 0, off := 1, size := 0
+    for i, item in names {
+        name := RegExReplace(StrUpper(IsObject(item) ? item.name : item), "[^A-Z]"), n := StrLen(name)
+        ; a letter or two of something else can be in the way
+        for skip in [0, 1, 2]
+            for len in [n - 1, n, n + 1] {
+                d := WordDistance(atEnd ? SubStr(SubStr(text, 1, StrLen(text) - skip), -len) : SubStr(text, 1 + skip, len), name)
+                if d <= n // 5 and (d / n < off or (d / n = off and n > size))
+                    off := d / n, size := n, best := i
+            }
+    }
+    return best
+}
+
+; Says it once, and in Hunt animals remembers it so the next scan goes there. A later read of the same one
+; can fill in what was missing. One that cannot be gone after never replaces one that can
+SpawnSeen(found) {
+    global spawn, spawnTold
+    now := A_TickCount, old := 0
+    while spawnTold.Length and now - spawnTold[1].at >= 60000
+        spawnTold.RemoveAt(1)
+    for t in spawnTold
+        if t.zone = found.zone and (t.rank = found.rank or !t.rank or !found.rank) and (t.animal = found.animal or t.animal = "" or found.animal = "")
+            old := t
+    if old {
+        old.rank := old.rank ? old.rank : found.rank
+        old.animal := old.animal != "" ? old.animal : found.animal
+        if spawn and spawn.seen = old
+            spawn.animal := old.animal
+    } else {
+        old := { rank: found.rank, animal: found.animal, zone: found.zone, at: now, done: false }
+        spawnTold.Push(old)
+        Alert("Rare spawn: " (old.rank ? RankNames[old.rank] " " : "") (old.animal = "" ? "animal" : old.animal) " in " Zones[old.zone].name)
+    }
+    if old.done or !pickHunt.Value or !rareBox.Value or !old.rank or !rankBoxes[old.rank].Value
+        return
+    old.done := true
+    if realZone and old.zone > realZone
+        Say("The " SpawnName(old) " is out of range: " Zones[old.zone].name " needs " ShortNumber(Zones[old.zone].range))
+    else
+        spawn := { rank: old.rank, animal: old.animal, zone: old.zone, at: now, seen: old, end: 0, again: false }
+}
+
+SpawnName(rare) => RankNames[rare.rank] (rare.animal = "" ? "" : " " rare.animal)
+
+; Goes to the zone of the announced animal and looks for it for about a minute. Returns the rarity it
+; shot, -1 when the scope closed, or "" to go on hunting as before
+ChaseSpawn(id) {
+    global spawn, chased, zone, zoneFloor
+    rare := spawn, spawn := 0
+    ; the minute starts once, also when it comes back after a miss
+    if (rare.end ? A_TickCount >= rare.end : A_TickCount - rare.at > 90000) or !rankBoxes[rare.rank].Value
+        return ""
+    name := SpawnName(rare)
+    ; the last zone you were in says too little about how far you can get
+    if !realZone {
+        Say("Not going for the " name ": range unknown")
+        return ""
+    }
+    if rare.zone > realZone {
+        Say("The " name " is out of range: " Zones[rare.zone].name " needs " ShortNumber(Zones[rare.zone].range))
+        return ""
+    }
+    deep := zone, floor := zoneFloor, x := viewX, y := viewY, got := ""
+    rare.end := rare.end ? rare.end : A_TickCount + 60000
+    try {
+        ; the floor and the zoom are read looking straight ahead
+        ViewTo(0, 0, id)
+        if ZoomToZone(id, rare.zone) {
+            ; so the words are read against the animals that live there
+            zone := rare.zone
+            got := SearchSpawn(id, rare, name)
+        }
+    } finally
+        zone := deep, zoneFloor := floor
+    if got != "" {
+        if got > 0
+            chased := rare
+        return got
+    }
+    Say("Did not find the " name ". Back to hunting")
+    MoveMouseBy(x - viewX, y - viewY, id)
+    ZoomToMax(id)
+    return ""
+}
+
+; Sweeps over the zone until the time is up, and only shoots a word of this rarity
+SearchSpawn(id, rare, name) {
+    global phase := "Looking for the " name
+    Say(phase "...")
+    rows := zone = 1 ? [330, 430] : SweepRows
+    steps := SweepWidth * 2 // SweepStep
+    loop {
+        for py in rows {
+            side := viewX > 0 ? -1 : 1
+            loop steps + 1 {
+                if A_TickCount >= rare.end
+                    return ""
+                ViewTo(side * (-SweepWidth + (A_Index - 1) * SweepStep), py, id)
+                Pause2(SettleTime, id)
+                shot := Look(id)
+                if ScreenKind(shot) != "scope" {
+                    if !InScope(id)
+                        return -1
+                    continue
+                }
+                label := FindLabel(shot)
+                if label and label.rank = rare.rank and !OtherSpecies(shot, label, rare.animal) and Aim(id, rare.rank)
+                    return rare.rank
+            }
+        }
+    }
+}
+
+; true when the animal under this word is clearly not the announced one. Only asked where more than one
+; kind of this rarity lives, and in doubt it is shot
+OtherSpecies(shot, label, wanted) {
+    if wanted = "" or NoLooks.Has(wanted)
+        return false
+    kinds := Map()
+    for a in Animals
+        if a.zone = zone and a.rank = label.rank
+            kinds[a.name] := true
+    if kinds.Count < 2
+        return false
+    animal := { rank: label.rank, looks: 0, votes: Map() }
+    Recognize(shot, label, animal)
+    if !(best := Guess(animal)) or best.name = wanted
+        return false
+    ; colors from a menu picture say less
+    return animal.votes[best.name] - animal.votes.Get(wanted, 0) >= (RealLooks.Has(wanted) ? 0.1 : 0.2)
+}
+
 ; ---------- SHOOTING RANGE ----------
 ; Clicks every purple x2 bubble, and walks into your shooting range whenever you are not in it
 RangeRounds(id) {
@@ -1416,7 +1662,7 @@ Hunt() {
 }
 
 HuntRounds(id) {
-    global hunts, viewX, viewY, pxPerCount, sinceEquip, equipFails, sinceSell, sellFails, indexCheck, indexShots, caught
+    global spawn, chased, hunts, viewX, viewY, pxPerCount, sinceEquip, equipFails, sinceSell, sellFails, indexCheck, indexShots, caught
     landed := false    ; straight from a catch, so it is known which way the line is
     loop {
         if !InScope(id) {
@@ -1486,6 +1732,10 @@ HuntRounds(id) {
         }
         if rank and !ShotHit(id) {
             Say("Missed. Trying again...")
+            ; the announced one can still be there: once more, within the same minute
+            if chased and !chased.again and A_TickCount < chased.end
+                chased.again := true, spawn := chased
+            chased := 0
             continue
         }
         if rank {
@@ -1641,6 +1891,7 @@ Rejoin(id) {
 
 ; Opens Snipe for Animals and waits for it to load. True when you are at home in it
 LoadGame(id) {
+    global realZone := 0    ; it can be another account after joining again
     global huntWin, pxPerCount, walkSide, openFirst
     Say("Opening Snipe for Animals...")
     try OpenGame()
@@ -1850,9 +2101,10 @@ PopupKind(shot) {
         for p in gray {
             c := Px(cx + p[1], cy + p[2])
             if Abs(((c >> 16) & 255) - 39) > 12 or Abs(((c >> 8) & 255) - 42) > 12 or Abs((c & 255) - 49) > 12
-                return ""
+                favorite := false
         }
-        return "favorite"
+        if favorite
+            return "favorite"
     }
     ; "Welcome Back!": it grows with the height of the window. A pink header over a dark body
     for side in [-0.3, 0.3] {
@@ -1903,33 +2155,71 @@ PopupButton(shot, kind) {
     return 0
 }
 
-; Closes one of those windows when there is one and returns a new picture of the screen. It never
-; clicks without having read the words of the window
+; Closes one of those windows when there is one and returns a new picture of the screen. It never clicks
+; without having read the words of the window and seen it still there. While the window stays, it waits
+; and tries again a few times, as whoever looked would go on clicking over it
 ClosePopup(shot, id) {
     global popupAt
-    static tried := 0
-    if !(kind := PopupKind(shot)) or (tried and A_TickCount - tried < 700)
+    static tried := 0, gaveUp := false
+    if !(kind := PopupKind(shot)) {
+        gaveUp := false
         return shot
-    tried := A_TickCount
-    if !(button := PopupButton(shot, kind)) or !WinActive(Roblox)
+    }
+    ; given up on this one before: only one try now and then, so that not every look waits for it
+    if gaveUp and A_TickCount - tried < 700
         return shot
-    ; let go of the walking keys and press them again after it, so whoever held them is still right
-    held := []
-    for key in ["w", "a", "s", "d"]
-        if GetKeyState(key) and !GetKeyState(key, "P")
-            held.Push(key)
-    for key in held
-        Send "{" key " up}"
-    ClickAt(shot, button.x * 2560 / shot.w, button.y * 1369 / shot.h)
-    Say(kind = "favorite" ? "Said No to adding the game to favorites" : "Claimed the money of the Welcome Back window")
-    WaitStill(600, id)
-    ; the next try is counted from here, and the time the window was there does not count as being stuck
-    tried := popupAt := A_TickCount
-    if !WinActive(Roblox) or !(new := Capture(WinActive(Roblox)))
-        return shot
-    for key in held
-        Send "{" key " down}"
-    return new
+    held := [], end := A_TickCount + 3000
+    loop gaveUp ? 1 : 4 {
+        if (wait := 700 - (A_TickCount - tried)) > 0 {
+            WaitStill(wait, id)
+            shot := Again(shot)
+            if !(kind := PopupKind(shot))
+                break
+        }
+        tried := A_TickCount
+        button := PopupButton(shot, kind)
+        ; let go of the walking keys and press them again after it, so whoever held them is still right
+        if button or !gaveUp
+            for key in ["w", "a", "s", "d"]
+                if GetKeyState(key) and !GetKeyState(key, "P") {
+                    held.Push(key)
+                    Send "{" key " up}"
+                }
+        if button and WinActive(Roblox) {
+            ; a last look: without the window the click would land on the game
+            shot := Again(shot)
+            if PopupKind(shot) = kind {
+                ClickAt(shot, button.x * 2560 / shot.w, button.y * 1369 / shot.h)
+                Say(kind = "favorite" ? "Said No to adding the game to favorites" : "Claimed the money of the Welcome Back window")
+                WaitStill(600, id)
+                ; the next try is counted from here
+                tried := popupAt := A_TickCount
+            }
+        }
+        shot := Again(shot)
+        if !PopupKind(shot) or !WinActive(Roblox) or A_TickCount >= end
+            break
+    }
+    ; what was measured before is old, and the time the window was there does not count as being stuck
+    if !gaveUp
+        popupAt := A_TickCount
+    if !PopupKind(shot)
+        gaveUp := false
+    else if !gaveUp {
+        gaveUp := true
+        Say("A window is in the way and could not be closed")
+    }
+    ; only in this same run and into Roblox, and F7 cannot come in between the check and the keys. If not,
+    ; the next look takes care of it
+    was := Critical()
+    if state = "running" and runId = id and WinActive(Roblox)
+        for key in held
+            Send "{" key " down}"
+    Critical was
+    return shot
+
+    ; a new picture, or the last one when there is none
+    Again(old) => (hwnd := WinActive(Roblox)) and (new := Capture(hwnd)) ? new : old
 }
 
 PaleInk(c) => ((c >> 16) & 255) > 150 and ((c >> 8) & 255) > 150 and (c & 255) > 150 ? 0 : 255
@@ -1966,6 +2256,7 @@ Look(id) {
     if !shot
         throw HuntStop("Could not read the Roblox window")
     global lastShot := ClosePopup(shot, id)
+    WatchSpawn(lastShot)
     return lastShot
 }
 
@@ -2070,9 +2361,13 @@ ClickAt(shot, x, y) {
     ; new start came in between
     if state != "running" or runId != mine
         throw HuntEnd("")
+    ; never into another window. The next look takes it as lost focus
+    if !WinActive(Roblox)
+        return false
     Click "Down"
     Sleep ClickHold
     Click "Up"
+    return true
 }
 
 ; The red LEAVE button of the shooting range. It sits in the middle at the bottom, and its size does not
@@ -2802,10 +3097,13 @@ ScanMoving(id, py, least) {
 }
 
 FindAndShoot(id) {
-    global seen := [], phase
+    global seen := [], phase, chased := 0
     steps := SweepWidth * 2 // SweepStep
     loop MaxSweeps * SweepRows.Length {
         sweep := A_Index
+        ; a rare one was announced: there first, then on with the scan
+        if spawn and (rank := ChaseSpawn(id)) != ""
+            return Max(0, rank)
         row := Mod(sweep - 1, SweepRows.Length) + 1
         phase := ScanText(row)
         Say(phase)
@@ -2970,8 +3268,10 @@ FindZone(shot, useName := true) {
     }
     before := zone
     for i, z in Zones
-        if range >= z.range
+        if range >= z.range {
             zone := i
+            global realZone := i
+        }
     if zone != before
         IniWrite zone, SettingsFile, "Hunt", "LastZone"
 }
@@ -3028,6 +3328,10 @@ ReadPart(shot, x, y, w, h, size, ink) {
 ; The same for a place in pixels of this window
 ReadPixels(shot, x, y, w, h, size, ink) {
     static pad := 20
+    ; Windows refuses bigger pictures: then the letters are made less big, and at last the sides are cut
+    room := OcrLimit() - pad * 2
+    size := Max(1, Min(size, room // Max(w, h)))
+    w := Min(w, room // size), h := Min(h, room // size)
     iw := w * size + pad * 2, ih := h * size + pad * 2, img := Buffer(iw * ih, 255)
     loop h {
         row := A_Index - 1
@@ -3205,12 +3509,20 @@ LogScan(rank) {
 ; Points at the animal and shoots. Animals keep walking, so it measures how fast this one
 ; goes and aims at where it will be when the shot goes off.
 Aim(id, rank) {
-    global shotColors
+    global shotColors, aimedAt
     static ClickDelay := 45, StepTime := 130
-    start := A_TickCount, speed := 0, lastAt := 0, lastX := 0, lastY := viewY, tries := 0, missed := 0
+    start := A_TickCount, speed := 0, lastAt := 0, lastX := 0, lastY := viewY, tries := 0, missed := 0, windows := 0, closed := 0
     while A_TickCount - start < 2500 {
-        at := A_TickCount
+        at := aimedAt := A_TickCount
         shot := Look(id)
+        ; a window was closed during this look. What was measured before it is old, and its time does not count
+        if popupAt >= at {
+            if popupAt != closed and (windows += 1) > 3
+                break
+            closed := popupAt
+            lastAt := 0, speed := 0, tries := 0, missed := 0, start := A_TickCount
+            continue
+        }
         if ScreenKind(shot) != "scope"
             return false
         s := shot.w / 2560
@@ -3572,6 +3884,17 @@ WordDistance(a, b) {
     return row[StrLen(b) + 1]
 }
 
+; The longest side of a picture that Windows text recognition takes
+OcrLimit() {
+    static limit := 0
+    if !limit {
+        factory := WinRt("Windows.Media.Ocr.OcrEngine", "{5BFFA85A-3384-3540-9940-699120D428A8}")
+        ComCall(6, factory, "uint*", &limit)
+        ObjRelease(factory)
+    }
+    return limit
+}
+
 ; Runs Windows text recognition on an 8-bit gray picture. Returns words with their boxes.
 ReadWords(gray, w, h) {
     static engine := 0, bitmaps := 0, buffers := 0
@@ -3673,13 +3996,26 @@ AddLog(text) {
     DrawLog()
 }
 
-; Keeps the box in the corner of Roblox. Hides it when nothing is running or Roblox is not in front
+; F6 hides the boxes and the log, and brings back whatever was on. Hidden means that there is no window
+; at all, as some recorders stop while one is there that they may not capture
+ToggleView() {
+    if state != "running"
+        return
+    global viewOff := !viewOff
+    DrawEsp()
+    PlaceLog()
+    status.Text := viewOff ? "Boxes and log hidden. F6 shows them" : "Boxes and log shown. F6 hides them"
+}
+
+; Keeps the box in the corner of Roblox. Takes it away when nothing is running, Roblox is not in front
+; or F6 hid it
 PlaceLog() {
     global logSpot, logGui, logText
-    hwnd := logBox.Value and state = "running" ? WinActive(Roblox) : 0
+    Critical    ; F6 can come in while the timer is here
+    hwnd := logBox.Value and !viewOff and state = "running" ? WinActive(Roblox) : 0
     if !hwnd {
-        if logSpot != "" and logGui
-            logGui.Hide()
+        if logGui
+            logText := 0, logGui.Destroy(), logGui := 0
         logSpot := ""
         return
     }
@@ -3710,23 +4046,26 @@ PlaceLog() {
 }
 
 DrawLog() {
-    if !logText
+    ; F6 or the timer can take the box away while this runs, so it holds on to it and lets a failure pass
+    if !(out := logText)
         return
-    rows := []
-    for line in logLines {
-        for row in WrapText("[" line.time "] " line.head, logText.chars)
-            rows.Push(row)
-        if line.extra != ""
-            for row in WrapText(line.extra, logText.chars - 11)
-                rows.Push("           " row)
+    try {
+        rows := []
+        for line in logLines {
+            for row in WrapText("[" line.time "] " line.head, out.chars)
+                rows.Push(row)
+            if line.extra != ""
+                for row in WrapText(line.extra, out.chars - 11)
+                    rows.Push("           " row)
+        }
+        text := "", first := Max(1, rows.Length - out.rows + 1)
+        loop rows.Length - first + 1
+            text .= (A_Index = 1 ? "" : "`n") rows[first + A_Index - 1]
+        ; a single & would become an underline
+        text := StrReplace(text, "&", "&&")
+        if out.Text != text
+            out.Text := text
     }
-    text := "", first := Max(1, rows.Length - logText.rows + 1)
-    loop rows.Length - first + 1
-        text .= (A_Index = 1 ? "" : "`n") rows[first + A_Index - 1]
-    ; a single & would become an underline
-    text := StrReplace(text, "&", "&&")
-    if logText.Text != text
-        logText.Text := text
 }
 
 WrapText(text, width) {
@@ -3846,7 +4185,7 @@ DrawEsp() {
     global espGui, espSpot
     static dc := 0, bmp := 0, font := 0, last := "", was := 0, key := 0x030201
     Critical
-    hwnd := advBox.Value and state = "running" ? WinActive(Roblox) : 0
+    hwnd := advBox.Value and !viewOff and state = "running" ? WinActive(Roblox) : 0
     if !hwnd {
         if espGui
             espGui.Destroy(), espGui := 0
@@ -3989,8 +4328,11 @@ EquipBest(id, twice := false) {
     loop 5 {
         shot := Look(id)
         if (panel := FindPanel(shot)) and EquipButton(shot, panel) {
-            ClickAt(shot, panel.x + 347, panel.y + 1022)
+            clicked := ClickAt(shot, panel.x + 347, panel.y + 1022)
             Pause2(900, id)
+            ; a click that never happened must not count, as selling can come right after this
+            if !clicked
+                continue
             if twice {
                 twice := false
                 continue
@@ -6076,11 +6418,20 @@ NearThing(shot, x, y, reach, high := 0, label := 0) {
     return best
 }
 
+; Like FloorUnder. here = its feet were seen on the floor of this zone while it walked. That settles a
+; doubt, as long as no other floor shows under it
+StandsOn(shot, label, here) {
+    floor := FloorUnder(shot, label, &another)
+    return !floor and here and zoneFloor and !another ? 1 : floor
+}
+
 ; true when the floor next to this animal's feet has another color than in the zone you hunt in
 OnOtherFloor(shot, label) => FloorUnder(shot, label) = -1
 
 ; Whose floor the animal under this word stands on: 1 = this zone, -1 = another one, 0 = cannot tell
-FloorUnder(shot, label) {
+; another = set when a different floor shows next to it
+FloorUnder(shot, label, &another := false) {
+    another := false
     if !zoneFloor
         return 0
     x := label.x * 2560 / shot.w, y := label.y * 1369 / shot.h, other := 0, doubt := 0
@@ -6117,7 +6468,7 @@ FloorUnder(shot, label) {
         if !far and lead < 0
             return 1
         if far or lead >= 1.5
-            other += 1
+            other += 1, another := true
         else
             doubt += 1
     }
@@ -6127,13 +6478,20 @@ FloorUnder(shot, label) {
 ; Like Aim, but follows the animal itself. The label only shows while the crosshair is on the
 ; animal, and a small one walks out from under it before the first shot
 AimThing(id, rank, label, seenAt, atX, atY) {
-    global shotColors
+    global shotColors, aimedAt
     static ClickDelay := 45
-    start := A_TickCount, speed := 0, tries := 0, missed := 0, blind := 0, high := 0
+    start := A_TickCount, speed := 0, tries := 0, missed := 0, blind := 0, high := 0, windows := 0, closed := 0
     ; positions in the field, whatever way the scope points. seen = when it was there
     x := atX, y := atY, lastAt := seenAt, track := []
     while A_TickCount - start < 3500 {
-        at := A_TickCount, shot := Look(id)
+        at := aimedAt := A_TickCount, shot := Look(id)
+        if popupAt >= at {
+            if popupAt != closed and (windows += 1) > 3
+                break
+            closed := popupAt
+            track := [], speed := 0, tries := 0, missed := 0, blind := 0, lastAt := A_TickCount, start := A_TickCount
+            continue
+        }
         if ScreenKind(shot) != "scope"
             return false
         s := shot.w / 2560, baseX := viewX * pxPerCount - 1280, baseY := viewY * pxPerCount - 684
@@ -6264,11 +6622,12 @@ FindForIndex(id) {
 ; more doubt is fine, as the colors are never exact
 IndexPick(animal, turn, floor := 0) {
     ; floor = whose floor it stands on, as FloorUnder says
-    home := Map(), missed := Map(), votes := Map(), before := 0, another := 0, need := 0, wanted := ""
+    home := Map(), missed := Map(), votes := Map(), before := 0, another := 0, need := 0, pictured := 0
+    blind := false    ; a missing one of this rarity has no colors to compare with
     for a in Candidates(animal.rank)
         home[a.name] := a.zone
     for name in indexNeed
-        missed[name] := true
+        missed[name] := true, blind := blind or (home.Has(name) and NoLooks.Has(name))
     for n, p in animal.votes {
         p /= animal.looks, at := home.Get(n, indexZone)
         if !missed.Has(n)
@@ -6279,19 +6638,25 @@ IndexPick(animal, turn, floor := 0) {
             ; the zone before only counts when it clearly is one of its animals, so keep it apart
             if RealLooks.Has(n)
                 before := Max(before, p)
+            else
+                pictured := Max(pictured, p)
         ; on the floor of this zone it is not one of the next zone. Only while it is picky, as later on a
         ; missing one that just scores low would be taken for it
         } else if !(floor = 1 and turn <= 2 and at > indexZone) {
             votes[n] := p
-            if missed.Has(n) and (wanted = "" or p > votes[wanted])
-                wanted := n
         }
     }
     ; an animal of the zone before, with colors from the game, looks like it the way only itself does
-    if before >= KnownLike and before > need + 0.03
+    ; Without colors of the missing one that never ends, so after a while the floor may overrule it
+    if before >= KnownLike and before > need + 0.03 and !(blind and turn >= 6 and floor != -1)
         return ""
-    ; on a floor of another zone it also has to look like the missing one, at every turn
-    if floor = -1 and another > need + 0.1
+    ; one of the zone before that is only known from a picture counts too while the floor does not rule it
+    ; out, when it looks much more like it
+    if floor != 1 and !blind and turn < 6 and pictured > need + 0.1
+        return ""
+    ; on a floor of another zone it also has to look like the missing one. At every turn where the floor of
+    ; this zone is known for sure, and for a while where it was only measured just now
+    if floor = -1 and another > need + 0.1 and !blind and (KnownFloor(indexZone) or turn < 6)
         return ""
     if floor = 1 and pick := LastOneLeft(animal, votes, missed)
         return pick
@@ -6342,9 +6707,10 @@ LastOneLeft(animal, votes, missed) {
         } else if !RealLooks.Has(a.name) and (name = "" or p > best)
             name := a.name, best := p
     }
-    ; everything of this rarity here is missing, so whatever it is, it is new
+    ; everything of this rarity here is missing, so whatever it is, it is new. It still takes a second look
+    ; and some likeness, as words show through trees too. Without colors there is nothing to compare
     if !others
-        return name
+        return NoLooks.Has(name) or (animal.looks >= 2 and best >= 0.5) ? name : ""
     ; it takes a second look, and it has to look a bit like the missing one
     return animal.looks >= 2 and best >= 0.5 and best >= known - 0.15 ? name : ""
 }
@@ -6368,13 +6734,13 @@ LookForIndex(id, turn, top := "") {
     here := top != "" and Abs(label.y * 1369 / shot.h - 684 + viewY * pxPerCount - top + 14) < 40
     if pickMystery.Value {
         ; anything goes, as long as it stands in the area. Not forever, in case the floor was misread
-        if turn < 6 and !here and OnOtherFloor(shot, label)
+        if turn < 6 and OnOtherFloor(shot, label)
             return 0
         LogRun("Going for the first one: " RankNames[rank])
         return AimThing(id, rank, label, seenAt, atX, atY) ? rank : 0
     }
     animal := Remember(rank, viewX + Round((label.x - shot.w / 2) / s / pxPerCount), viewY)
-    floor := here ? 1 : FloorUnder(shot, label)
+    floor := StandsOn(shot, label, here)
     ; take a few looks when it is not sure which one it is
     loop 3 {
         if animal.looks < 6
@@ -6386,13 +6752,14 @@ LookForIndex(id, turn, top := "") {
         if !label or label.rank != rank
             break
         seenAt := A_TickCount, atX := viewX * pxPerCount + label.x / s - 1280
-        if floor != 1
-            floor := FloorUnder(shot, label)
+        if here or floor != 1
+            floor := StandsOn(shot, label, here)
     }
     Say(phase "`nSaw: " ListText(seen))
     if !pick
         return 0
     ; it is the one that is missing, but the floor is hard to read: look again before letting it go or not
+    was := floor
     loop 2 {
         ; nothing to read it against when the floor of the zone is not known
         if floor or !zoneFloor
@@ -6401,9 +6768,12 @@ LookForIndex(id, turn, top := "") {
         shot := Look(id), now := FindLabel(shot)
         if !now or now.rank != rank
             break
-        label := now, floor := FloorUnder(shot, label)
+        label := now, floor := StandsOn(shot, label, here)
         seenAt := A_TickCount, atX := viewX * pxPerCount + label.x / s - 1280
     }
+    ; with the floor known now, another one can be the better guess
+    if floor != was and !(pick := IndexPick(animal, turn, floor))
+        return 0
     ; animals of the zone before it can look the same. Not forever, in case the floor was misread
     if turn < 6 and floor = -1 {
         LogRun("Looks like " pick ", but it stands in another zone")
