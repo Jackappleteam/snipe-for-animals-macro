@@ -138,6 +138,7 @@ ReleasePage := "https://github.com/jackappleteam/snipe-for-animals-macro/release
 UpdateUrl := "https://api.github.com/repos/jackappleteam/snipe-for-animals-macro/releases/latest"
 DownloadStart := "https://github.com/jackappleteam/snipe-for-animals-macro/releases/download/"
 ZipName := "snipe-for-animals-macro.zip"
+IconUrl := "https://raw.githubusercontent.com/jackappleteam/snipe-for-animals-macro/main/icon.png"    ; the profile picture in Discord, which has to be online
 updateNew := 0         ; the newer release: version, url, hash
 updateReady := false   ; there is one
 updateBusy := false    ; it is being installed
@@ -1345,7 +1346,7 @@ class Hook {
             if id := first.ping.role
                 roles := '"' id '"', text .= " <@&" id ">"
         }
-        json := '{"username":"' AppName '","allowed_mentions":{"parse":[],"users":[' users '],"roles":[' roles ']},"content":"' JsonText(text) '"}'
+        json := '{"username":"' AppName '","avatar_url":"' IconUrl '","allowed_mentions":{"parse":[],"users":[' users '],"roles":[' roles ']},"content":"' JsonText(text) '"}'
         try {
             web := ComObject("WinHttp.WinHttpRequest.5.1")
             web.Open("POST", url, true)
