@@ -37,8 +37,6 @@ Using the shooting range? Open the range in the game before you start.
 - Roblox has to stay in front the whole time, so you can't really use your PC while it's running.
 - Selling can't be undone! It's off until you turn it on.
 - Don't share your `settings.ini`. If you set up Discord, your webhook link is in there.
-- Macros might be against the rules of Roblox or the game, so use it at your own risk.
 
 If it does something weird, open an issue and tell me what happened. A screenshot helps a lot.
 
-This is a fan project and has nothing to do with Roblox or the people who made the game. Some of the animal colors come from the pictures on [snipeforanimals.app](https://snipeforanimals.app/animals).
