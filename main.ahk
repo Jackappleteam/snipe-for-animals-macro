@@ -288,8 +288,9 @@ try IniDelete SettingsFile, "Update", "Installed"
 SetTimer CheckUpdate, -1500
 SetTimer (*) => CheckUpdate(), 3600000    ; its own function, as one function has only one timer
 
-#HotIf state != "idle" or WinActive(Roblox) or WinActive(ui)
+#HotIf state = "running"
 F6:: ToggleView()
+#HotIf state != "idle" or WinActive(Roblox) or WinActive(ui)
 F7:: (state = "idle") ? StartMacro() : StopAll()
 #HotIf
 F8:: EmergencyStop()
@@ -1339,11 +1340,10 @@ ParseSpawn(text) {
     if !animal and !place
         return 0
     name := animal ? Animals[animal].name : ""
-    ; "An Eternal" stands before the name, and after "A" when the name is not known
-    rank := animal ? NameAt(SubStr(head, 1, -StrLen(RegExReplace(name, "[^A-Za-z]"))), RankNames, true) : NameAt(RegExReplace(head, "^.*?AN?(?=[A-Z]{4})"), RankNames, false)
-    if rank > rankBoxes.Length
-        rank := 0
-    return { rank: rank ? rank : animal ? Animals[animal].rank : 0, animal: name, zone: place ? place : Animals[animal].zone }
+    ; "An Eternal" stands before the name, and after "A" when the name is not known. The A can be lost
+    rank := animal ? NameAt(SubStr(head, 1, -StrLen(RegExReplace(name, "[^A-Za-z]"))), RankNames, true) : NameAt(RegExReplace(head, "^.*?AN?(?=[A-Z]{4})"), RankNames, false) or NameAt(head, RankNames, false)
+    rank := rank ? rank : animal ? Animals[animal].rank : 0
+    return { rank: rank > rankBoxes.Length ? 0 : rank, animal: name, zone: place ? place : Animals[animal].zone }
 }
 
 ; Which of these names the text ends with (atEnd) or starts with, a few wrong letters counted in. 0 = none
@@ -1733,7 +1733,7 @@ HuntRounds(id) {
         if rank and !ShotHit(id) {
             Say("Missed. Trying again...")
             ; the announced one can still be there: once more, within the same minute
-            if chased and !chased.again and A_TickCount < chased.end
+            if chased and !spawn and !chased.again and A_TickCount < chased.end
                 chased.again := true, spawn := chased
             chased := 0
             continue
@@ -2187,9 +2187,10 @@ ClosePopup(shot, id) {
                 }
         if button and WinActive(Roblox) {
             ; a last look: without the window the click would land on the game
-            shot := Again(shot)
-            if PopupKind(shot) = kind {
-                ClickAt(shot, button.x * 2560 / shot.w, button.y * 1369 / shot.h)
+            ; It has to be a new picture of the same size, or the place of the button is not right any more
+            last := shot, shot := Again(shot)
+            if shot != last and shot.w = last.w and shot.h = last.h and PopupKind(shot) = kind
+                and ClickAt(shot, button.x * 2560 / shot.w, button.y * 1369 / shot.h) {
                 Say(kind = "favorite" ? "Said No to adding the game to favorites" : "Claimed the money of the Welcome Back window")
                 WaitStill(600, id)
                 ; the next try is counted from here
@@ -2197,7 +2198,7 @@ ClosePopup(shot, id) {
             }
         }
         shot := Again(shot)
-        if !PopupKind(shot) or !WinActive(Roblox) or A_TickCount >= end
+        if !(kind := PopupKind(shot)) or !WinActive(Roblox) or A_TickCount >= end
             break
     }
     ; what was measured before is old, and the time the window was there does not count as being stuck
@@ -2205,7 +2206,7 @@ ClosePopup(shot, id) {
         popupAt := A_TickCount
     if !PopupKind(shot)
         gaveUp := false
-    else if !gaveUp {
+    else if !gaveUp and WinActive(Roblox) {
         gaveUp := true
         Say("A window is in the way and could not be closed")
     }
@@ -3110,13 +3111,14 @@ FindAndShoot(id) {
         py := SweepRows[row]
         ; start at the side where the view already is
         side := viewX > 0 ? -1 : 1
-        if sweep > 1 or !(rank := ScanMoving(id, py, Least(sweep)))
+        ; the braces matter: without them the else belongs to the loop, and a shot that hit is forgotten
+        if sweep > 1 or !(rank := ScanMoving(id, py, Least(sweep))) {
             loop steps + 1 {
                 ViewTo(side * (-SweepWidth + (A_Index - 1) * SweepStep), py, id)
                 if rank := LookAndShoot(id, Least(sweep))
                     return Max(0, rank)
             }
-        else if rank != "seen"
+        } else if rank != "seen"
             return Max(0, rank)
         loop 3 {
             animal := NextBest(6000)
@@ -3280,7 +3282,7 @@ FindZone(shot, useName := true) {
 ; Tries hard black and white first, then soft grays, at a few sizes.
 ReadRange(shot) {
     static units := Map("", 1, "K", 1e3, "M", 1e6, "B", 1e9, "T", 1e12, "QA", 1e15)
-    tried := ""
+    tried := "", spare := -1
     ; the last ones have more room around the letters, which helps with numbers like 475B
     for way in [[RedHard, 1300, 52, [3, 2, 4, 5]], [RedHard, 1296, 62, [1]], [RedSoft, 1300, 52, [3, 2, 4, 5]], [RedSoft, 1296, 62, [2, 3, 4]], [RedHard, 1296, 62, [2, 3]]]
         for size in way[4] {
@@ -3288,14 +3290,20 @@ ReadRange(shot) {
             tried .= text " "
             ; behind the number may be a boost, like 15.2B (x1.12)
             text := RegExReplace(RegExReplace(StrReplace(StrReplace(StrUpper(text), "O", "0"), ",", "."), "[IL|]", "1"), "[(\[{<]?X.*$|[(\[{].*$")
-            if RegExMatch(text, "^\D*(\d{1,3}(?:\.\d{1,2})?)(K|M|B|T|QA)$", &m) and m[1] > 0
-                return m[1] * units[m[2]]
+            if RegExMatch(text, "^([-_~' ]*)(\d{1,3}(?:\.\d{1,2})?)(K|M|B|T|QA)$", &m) and m[2] > 0 and !(m[2] ~= "^0\d") {
+                if m[1] = ""
+                    return m[2] * units[m[3]]
+                ; with a letter or a dot in front it is not used at all, as that can be a lost digit, like Q17M
+                ; for 117M. With a stray line in front it is only used if nothing better comes
+                if spare < 0
+                    spare := m[2] * units[m[3]]
+            }
             ; only digits: fine for a short number, but if it is too wide the letter got lost
             if RegExMatch(text, "^\d{1,3}$") and RangeWidth(shot) <= StrLen(text) * 23 + 4
                 return Integer(text)
         }
     LogRun("Range number looked like: " tried)
-    return -1
+    return spare
 }
 
 ; How wide the red number is, in pixels. A digit is about 20, an M 27
@@ -3554,6 +3562,7 @@ Aim(id, rank) {
         fine := tries < 5 ? 24 : 40
         EspAim(1280 + off, 684 - below + AimBelow, rank)
         if tries >= 2 and Abs(off) <= fine and below >= 22 and below <= 110 {
+            Check(id)    ; F7 or another window can have come in between
             Click "Down"
             Sleep ClickHold
             Click "Up"
@@ -6551,6 +6560,7 @@ AimThing(id, rank, label, seenAt, atX, atY) {
         if tries >= 2 and Abs(off) <= fineX and Abs(offY) <= fineY {
             ; the label proves that nothing is in the way
             if label {
+                Check(id)
                 Click "Down"
                 Sleep ClickHold
                 Click "Up"
@@ -6693,7 +6703,7 @@ IndexPick(animal, turn, floor := 0) {
 ; The missing animal of this rarity that is left once the others are ruled out, or "". Only for one that
 ; stands on the floor of this zone, as then it is one of the animals that live here
 LastOneLeft(animal, votes, missed) {
-    name := "", best := 0, known := 0, others := 0
+    name := "", best := 0, known := 0, others := 0, plain := ""
     for a in Candidates(animal.rank) {
         if a.zone != indexZone
             continue
@@ -6706,11 +6716,13 @@ LastOneLeft(animal, votes, missed) {
             known := Max(known, p)
         } else if !RealLooks.Has(a.name) and (name = "" or p > best)
             name := a.name, best := p
+        if missed.Has(a.name) and NoLooks.Has(a.name)
+            plain := a.name
     }
     ; everything of this rarity here is missing, so whatever it is, it is new. It still takes a second look
     ; and some likeness, as words show through trees too. Without colors there is nothing to compare
     if !others
-        return NoLooks.Has(name) or (animal.looks >= 2 and best >= 0.5) ? name : ""
+        return animal.looks >= 2 and best >= 0.5 ? name : plain
     ; it takes a second look, and it has to look a bit like the missing one
     return animal.looks >= 2 and best >= 0.5 and best >= known - 0.15 ? name : ""
 }
