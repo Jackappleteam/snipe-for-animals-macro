@@ -10,7 +10,7 @@
 ;  Macros only look and click while Roblox is the active window.
 ; ============================================================
 
-Version := "1.2.0"     ; must be the same as the release on GitHub, or the update banner never goes away
+Version := "1.3.0"     ; must be the same as the release on GitHub, or the update banner never goes away
 
 ; ---------- SETTINGS ----------
 ScanEvery  := 40       ; ms between looks at the screen
