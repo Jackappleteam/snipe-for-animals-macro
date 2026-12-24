@@ -20,7 +20,7 @@ MaxMinutes := 0        ; stop by itself after this many minutes. 0 = never
 ; Hunting
 WalkKey    := "s"      ; key that walks to the line from where you land after a catch
 WalkMax    := 45000    ; ms to walk before giving up
-AfterCatch := 1500     ; ms to wait at home before the next hunt
+AfterCatch := 500      ; ms to wait at home before the next hunt
 MaxSweeps  := 25       ; give up after this many scans without a good animal
 SweepWidth := 560      ; how far left and right to look, in pixels
 SweepStep  := 70       ; pixels between looks
@@ -1280,6 +1280,7 @@ Hunt() {
 
 HuntRounds(id) {
     global hunts, viewX, viewY, pxPerCount, sinceEquip, equipFails, sinceSell, sellFails, indexCheck, indexShots, caught
+    landed := false    ; straight from a catch, so it is known which way the line is
     loop {
         if !InScope(id) {
             if ScreenKind(Look(id)) = "movie" {
@@ -1297,6 +1298,7 @@ HuntRounds(id) {
             equipped := false
             if sellNow or (equipBox.Value and sinceEquip >= ShotCount(equipEdit)) {
                 ; if it fails, try again after the next shot, but not forever
+                landed := false
                 equipped := EquipBest(id, sellNow)
                 if equipped or (equipFails += 1) >= 3
                     sinceEquip := 0, equipFails := 0
@@ -1314,7 +1316,8 @@ HuntRounds(id) {
                 ReadMystery(id)
             CloseAnimals(id)
             Say("Walking to the line...")
-            ReachLine(id)
+            ReachLine(id, landed)
+            landed := false
             WaitForScope(id, pickMystery.Value or (pickIndex.Value and indexZone and indexNeed.Length))
             viewX := 0, viewY := 0
         }
@@ -1354,6 +1357,7 @@ HuntRounds(id) {
             Say("Shot " (RankNames[rank] ~= "^[AEIU]" ? "an " : "a ") RankNames[rank] ". Total shots: " hunts (seen.Length ? "`nSaw: " ListText(seen) : ""))
             caught := "", indexShots += 1
             FinishCatch(id)
+            landed := true
             if indexing and !pickMystery.Value
                 IndexCaught()
             else if FillsMystery()
@@ -1819,7 +1823,7 @@ LookDown(id) {
 }
 
 ; Gets to the line. When it cannot see the line or gets stuck, it resets your character first
-ReachLine(id) {
+ReachLine(id, landed := false) {
     global needReset
     static useless := 0    ; resets in a row that did not help
     fresh := needReset, needReset := false
@@ -1827,7 +1831,7 @@ ReachLine(id) {
         ResetCharacter(id)
     else
         fresh := false
-    if WalkFromAbove(id) {
+    if WalkFromAbove(id, landed and !fresh) {
         useless := 0
         return
     }
@@ -1875,12 +1879,22 @@ ResetCharacter(id) {
 }
 
 ; Looks down and walks to the line. Returns false if it cannot find the line.
-WalkFromAbove(id) {
+WalkFromAbove(id, landed := false) {
     static keysFor := [["d"], ["d", "s"], ["s"], ["s", "a"], ["a"], ["a", "w"], ["w"], ["w", "d"]]
     shot := Look(id)
     if ScreenKind(shot) != "home"
         return true
-    if !(line := LookDown(id)) {
+    ; after a catch the line is always the same way, so walk while the camera still turns
+    landed := landed and WalkKey ~= "^[wasd]$", line := 0
+    try {
+        if landed
+            Send "{" WalkKey " down}"
+        line := LookDown(id)
+    } finally
+        if landed and !IsObject(line)
+            Send "{" WalkKey " up}"
+    if !line {
+        landed := false
         ; something blocks the camera, so try once more from a few steps up the screen
         HoldKeys(["w"])
         try
@@ -1892,7 +1906,7 @@ WalkFromAbove(id) {
     }
     if line = "gone"
         return true
-    start := A_TickCount, held := "", lost := 0, best := 1e9, bestAt := start, detour := 0, close := 0, wasBeside := -1
+    start := A_TickCount, held := landed ? WalkKey : "", lost := 0, best := 1e9, bestAt := start, detour := 0, close := 0, wasBeside := -1
     try {
         loop {
             shot := Look(id)
@@ -5024,9 +5038,10 @@ ZoomToZone(id, target) {
     if target = 1
         ZoomStep(id, false, 600, false)
     ; off = how much the names say the bar is wrong, in zones
-    span := ZoomSpan(), off := 0, hold := 0, wheel := false, idle := 0, borders := 0
+    span := ZoomSpan(), off := 0, hold := 0, wheel := false, idle := 0, borders := 0, after := -1, sure := false
     loop 45 {
-        now := SteadyZoom(id, &name)
+        ; after a step it already looked
+        now := after >= 0 ? after : SteadyZoom(id, &name), after := -1
         if now < 0 {
             ; the bar is covered, so only the names help
             if name = target or (!name and A_Index > 25)
@@ -5042,7 +5057,10 @@ ZoomToZone(id, target) {
             off -= spot - name - 0.55, spot := name + 0.55
         ; the start of the zone is best, further in you are past the first animals
         goal := target = 1 ? 0 : Max(0, Min(1, (target + 0.15 - 2 - off) / span))
-        if target = 1 ? now < 0.006 : (name = target or !name) and (Abs(now - goal) < 0.003 or (spot >= target and spot <= target + 0.35)) {
+        ; anywhere in the first part is fine, even just before it as long as only its own floor is in view.
+        ; Getting it exact takes a few tries, as even the shortest press moves a bit too far
+        sure := name = target or (sure and !name)
+        if target = 1 ? now < 0.006 : (name = target or !name) and (Abs(now - goal) < 0.003 or (spot >= target - (sure ? 0.32 : 0) and spot <= target + (sure ? 0.42 : 0.35))) {
             shot := Look(id)
             if target = 1 or borders >= 4 or !BorderBelow(shot) {
                 zoneFloor := target = 1 ? 12 : FloorHue(shot, 905)
@@ -5054,7 +5072,7 @@ ZoomToZone(id, target) {
         }
         ; the first time it goes nearly all the way at once
         if !hold
-            hold := Max(15, Min(1500, Round(Abs(goal - now) / speed * 0.95)))
+            hold := Max(15, Min(1500, Round(Abs(goal - now) / speed * 0.95) - 18))    ; a press always lasts a bit longer
         ZoomStep(id, goal > now, hold, wheel)
         after := SteadyZoom(id, &name), moved := Abs(after - now)
         if moved < 0.003 {
