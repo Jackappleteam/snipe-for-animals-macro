@@ -19,7 +19,9 @@ You can also have it:
 - equip your best animals every few shots
 - sell everything in your backpack every few shots (it always equips your best ones first)
 - open the game by itself, and rejoin if you get disconnected
-- send its log to your Discord
+- go for rare spawns: when the game announces one, any macro can stop, hunt it and then go on. You pick which macros and which rarities
+- use a Lucky Snipe on those, and turn it off again afterwards
+- send its log, rare spawns and a picture of the catch to your Discord, and mention a user or role for each rarity
 - draw boxes around whatever it sees and aims at, which is fun to watch (that's Advanced mode)
 
 While it runs, **F6** hides the boxes and the log on Roblox, and pressing it again brings back the ones you had on. Your settings don't change, and the next start shows them again.

@@ -80,11 +80,15 @@ nowSees := ""          ; which screen the macro thinks it is on
 phase := ""            ; what the hunt is doing now
 lastShot := 0          ; the last picture the hunt looked at
 viewOff := false       ; F6 hid the boxes and the log. Not saved: your settings stay as they are
+spawn := 0             ; a rare animal that was announced and not looked for yet
+spawnTold := []        ; the announcements of the last minutes
+chased := 0            ; the announced one that was just shot at, to try once more after a miss
+chaseZone := 0         ; the zone it is looking for one in, 0 = not doing that now
+rareShot := 0          ; the announced animal that was just hit, to take a picture of it
+luckyUsed := false     ; it turned Lucky Snipe on and has not seen it off again yet
+aimedAt := 0           ; when it last aimed at an animal
 popupAt := 0           ; when a window that got in the way was last closed
 runId := 0
-hookQueue := []        ; lines waiting to be sent to Discord
-hookRequest := 0       ; the message on its way now
-hookSentAt := 0, hookCount := 0, hookNext := 0, hookFails := 0, hookDead := false, hookTest := false
 hunts := 0
 sinceEquip := 0        ; shots since the best animals were last equipped
 equipFails := 0
@@ -169,7 +173,9 @@ ui.SetFont("s10", "Segoe UI")
 
 ; --- left bar
 navMacro := MenuPart("nav", "all", 14, 158, 162, 38, "Macro", { under: "side", click: (*) => ShowPage("macro") })
-navSettings := MenuPart("nav", "all", 14, 200, 162, 38, "Settings", { under: "side", click: (*) => ShowPage("settings") })
+navRare := MenuPart("nav", "all", 14, 200, 162, 38, "Rare spawns", { under: "side", click: (*) => ShowPage("rare") })
+navDiscord := MenuPart("nav", "all", 14, 242, 162, 38, "Discord", { under: "side", click: (*) => ShowPage("discord") })
+navSettings := MenuPart("nav", "all", 14, 284, 162, 38, "Settings", { under: "side", click: (*) => ShowPage("settings") })
 startBtn := MenuPart("button", "all", 14, 334, 162, 46, "Start (F7)", { under: "side", main: true, click: (*) => StartMacro() })
 stopBtn := MenuPart("button", "all", 14, 388, 162, 40, "Stop (F7)", { under: "side", click: (*) => StopAll() })
 stopBtn.Enabled := false
@@ -249,13 +255,52 @@ recBox := MenuPart("switch", "settings", 220, 155, 530, 42, "Record while it run
 recBox.Value := IniRead(SettingsFile, "Record", "Video", 0)
 advBox := MenuPart("switch", "settings", 220, 197, 530, 42, "Advanced mode", { note: "Boxes on Roblox around what the macro sees, aims at and clicks. F6 hides them", click: Flip })
 advBox.Value := IniRead(SettingsFile, "Advanced", "On", 0)
-hookBox := MenuPart("switch", "settings", 220, 252, 530, 48, "Send the log to Discord", { note: "Posts the same lines in your channel through a webhook", click: ToggleHook })
-hookBox.Value := IniRead(SettingsFile, "Discord", "On", 0)
-hookEdit := ui.AddEdit("x232 y313 w376 h20 Password -E0x200", IniRead(SettingsFile, "Discord", "Webhook", ""))
-SendMessage 0x1501, 1, StrPtr("Paste the webhook link here"), hookEdit    ; gray hint in the empty box
-hookEdit.OnEvent("Change", (*) => HookChanged())
-hookBtn := MenuPart("button", "settings", 632, 304, 118, 36, "Send a test", { size: 12, click: (*) => TestHook() })
-hookInfo := MenuPart("text", "settings", 220, 344, 530, 22, "", { size: 12, dim: true })
+
+; --- rare spawns page
+rareMacros := Map()
+for i, name in ["Hunt", "Index", "Mystery", "Range"] {
+    box := MenuPart("check", "rare", 220 + (i - 1) * 134, 82, 128, 34, picks[name].label, { color: [0xF04848, 0xA82020], size: 13, click: Flip })
+    box.Value := IniRead(SettingsFile, "RareSpawns", name, 1)
+    rareMacros[name] := box
+}
+; the game only announces these. Each can use a Lucky Snipe and can mention someone else
+rareRanks := Map(), luckyRanks := Map(), rareUsers := Map(), rareRoles := Map()
+loop 4 {
+    rank := A_Index + 10, name := RankNames[rank], y := 194 + (A_Index - 1) * 33
+    box := MenuPart("check", "rare", 220, y, 104, 29, name, { color: RankColors[rank], size: 13, click: FlipRare })
+    box.Value := IniRead(SettingsFile, "RareSpawns", name, 1)
+    rareRanks[rank] := box
+    ; off until you tick it, as it uses them up
+    box := MenuPart("check", "rare", 336, y, 72, 29, "Use", { color: [0x9B4DF5, 0x5F17DC], size: 13, click: Flip })
+    box.Value := IniRead(SettingsFile, "LuckySnipe", name, 0)
+    luckyRanks[rank] := box
+    rareUsers[rank] := HookField(420, y, 160, "MentionUser" name, "User ID", false, 7, 5)
+    rareRoles[rank] := HookField(590, y, 160, "MentionRole" name, "Role ID", false, 7, 5)
+}
+rareInfo := MenuPart("text", "rare", 400, 150, 350, 20, "", { size: 12, dim: true })
+photoBox := MenuPart("switch", "rare", 220, 331, 530, 42, "Send a picture of the catch", { note: "To Discord, when it catches an animal the game announced", click: Flip })
+photoBox.Value := IniRead(SettingsFile, "Discord", "Picture", 1)
+luckyUsed := IniRead(SettingsFile, "LuckySnipe", "LeftOn", 0) = 1
+
+; --- discord page
+; before it had its own page there was only the log to turn on, and problems were sent as soon as there was a link
+hadHook := IniRead(SettingsFile, "Discord", "Webhook", "") != ""
+hookBox := MenuPart("switch", "discord", 220, 20, 530, 42, "Send messages to Discord", { note: "Problems, rare spawns and catches, through a webhook of your channel", click: ToggleHook })
+hookLogBox := MenuPart("switch", "discord", 220, 62, 530, 42, "Send the whole log too", { note: "Everything the log on Roblox says", click: Flip })
+hookLogBox.Value := IniRead(SettingsFile, "Discord", "Log", IniRead(SettingsFile, "Discord", "On", 0))
+hookBox.Value := IniRead(SettingsFile, "Discord", "Log", "") = "" ? hadHook : IniRead(SettingsFile, "Discord", "On", 0)
+hookEdit := HookField(220, 110, 400, "Webhook", "Paste the webhook link of your logs channel here", true)
+hookBtn := MenuPart("button", "discord", 632, 110, 118, 34, "Send a test", { size: 12, click: (*) => logHook.Test() })
+hookInfo := MenuPart("text", "discord", 220, 150, 530, 22, "", { size: 12, dim: true })
+splitBox := MenuPart("switch", "discord", 220, 194, 530, 42, "Own channel for rare spawns", { note: "Off: rare spawns and catches go to the logs channel", click: ToggleSplit })
+splitBox.Value := IniRead(SettingsFile, "Discord", "Split", 0)
+spawnEdit := HookField(220, 242, 400, "SpawnWebhook", "Paste the webhook link of your spawns channel here", true)
+spawnBtn := MenuPart("button", "discord", 632, 242, 118, 34, "Send a test", { size: 12, click: (*) => TestSpawn() })
+userEdit := HookField(326, 288, 206, "MentionUser", "User ID", false)
+roleEdit := HookField(544, 288, 206, "MentionRole", "Role ID", false)
+spawnInfo := MenuPart("text", "discord", 220, 330, 530, 22, "", { size: 12, dim: true })
+logHook := Hook(hookEdit, hookInfo), spawnHook := Hook(spawnEdit, spawnInfo)
+edits := [equipEdit, sellEdit, hookEdit, spawnEdit, userEdit, roleEdit, rareUsers[11], rareUsers[12], rareUsers[13], rareUsers[14], rareRoles[11], rareRoles[12], rareRoles[13], rareRoles[14]]
 
 ; --- update banner, only there when there is a new version
 bannerText := MenuPart("alertText", "update", 16, 0, 300, BannerH, "", { under: "alert" })
@@ -271,13 +316,15 @@ OnMessage 0x20, MenuCursor
 ui.OnEvent("Close", (*) => ExitApp())
 OnExit (*) => ReleaseKeys()
 UseTheme(themeName)
-HookChanged(false)
+HookHints()
 ui.Show("w" MenuW " h" MenuH)
 SetTimer PlaceLog, 300
 SetTimer DrawEsp, 33
 SetTimer DiscordTick, 500
 if IniRead(SettingsFile, "Update", "Installed", "") = Version
     status.Text := "Updated to v" Version
+else if luckyUsed
+    status.Text := "Lucky Snipe can still be on. The next start turns it off, or press Q in the scope"
 try IniDelete SettingsFile, "Update", "Installed"
 SetTimer CheckUpdate, -1500
 SetTimer (*) => CheckUpdate(), 3600000    ; its own function, as one function has only one timer
@@ -311,9 +358,24 @@ SaveChoices() {
     IniWrite sellBox.Value, SettingsFile, "Sell", "On"
     IniWrite ShotCount(sellEdit), SettingsFile, "Sell", "Every"
     IniWrite themeName, SettingsFile, "Menu", "Theme"
-    IniWrite pickRange.Value ? "Range" : pickIndex.Value ? "Index" : pickMystery.Value ? "Mystery" : "Hunt", SettingsFile, "Menu", "Mode"
+    IniWrite ModeName(), SettingsFile, "Menu", "Mode"
+    for name, box in rareMacros
+        IniWrite box.Value, SettingsFile, "RareSpawns", name
+    for rank, box in rareRanks
+        IniWrite box.Value, SettingsFile, "RareSpawns", RankNames[rank]
+    for rank, box in luckyRanks {
+        IniWrite box.Value, SettingsFile, "LuckySnipe", RankNames[rank]
+        IniWrite Trim(rareUsers[rank].Value), SettingsFile, "Discord", "MentionUser" RankNames[rank]
+        IniWrite Trim(rareRoles[rank].Value), SettingsFile, "Discord", "MentionRole" RankNames[rank]
+    }
     IniWrite hookBox.Value, SettingsFile, "Discord", "On"
+    IniWrite hookLogBox.Value, SettingsFile, "Discord", "Log"
+    IniWrite splitBox.Value, SettingsFile, "Discord", "Split"
+    IniWrite photoBox.Value, SettingsFile, "Discord", "Picture"
     IniWrite Trim(hookEdit.Value), SettingsFile, "Discord", "Webhook"
+    IniWrite Trim(spawnEdit.Value), SettingsFile, "Discord", "SpawnWebhook"
+    IniWrite Trim(userEdit.Value), SettingsFile, "Discord", "MentionUser"
+    IniWrite Trim(roleEdit.Value), SettingsFile, "Discord", "MentionRole"
 }
 
 AnyAllowed() {
@@ -381,7 +443,7 @@ StartMacro() {
 }
 
 BeginMacro() {
-    global viewOff, clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots, unlocked, openFirst, needReset
+    global spawn, spawnTold, chased, rareShot, rangeNow, viewOff, clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots, unlocked, openFirst, needReset
     if pickHunt.Value and !AnyAllowed() {
         status.Text := "Tick at least one rarity first"
         return
@@ -408,6 +470,7 @@ BeginMacro() {
     openFirst := open
     needReset := false
     viewOff := false
+    spawn := 0, spawnTold := [], chased := 0, rareShot := 0, rangeNow := 0
     clicks := 0
     hunts := 0, sinceEquip := 0, equipFails := 0, sinceSell := 0, sellFails := 0
     runId += 1
@@ -437,6 +500,8 @@ StopAll(message := "") {
         StayAwake(false)
         if message = ""
             message := "Stopped. " Tally()
+        if luckyUsed and !LuckyStop()
+            message .= "`nLucky Snipe can still be on: press Q in the scope"
         LogRun(message)
         if recDir != ""
             message .= "`nRecorded in " recDir
@@ -705,7 +770,18 @@ DrawBackdrop() {
     if page = "settings" {
         art.Box(206, 16, 558, 44, 10, c.card), art.Write("Theme", 220, 26, 150, 24, 14, c.text, true)
         art.Box(206, 68, 558, 174, 10, c.card)
-        art.Box(206, 250, 558, 124, 10, c.card), art.Box(220, 304, 400, 36, 8, c.field)
+    } else if page = "rare" {
+        art.Box(206, 16, 558, 114, 10, c.card), art.Write("Macros that go for them", 220, 26, 500, 24, 14, c.text, true)
+        art.Write("When the game announces a rare animal, they hunt it first and then go on", 220, 50, 530, 20, 12, c.dim)
+        art.Box(206, 142, 558, 236, 10, c.card), art.Write("Rarities they go for", 220, 148, 180, 24, 14, c.text, true)
+        art.Write("Lucky Snipe", 336, 172, 80, 18, 12, c.dim), art.Write("Own mention", 420, 172, 300, 18, 12, c.dim)
+        for rank in rareRanks
+            art.Box(420, 194 + (rank - 11) * 33, 160, 29, 8, c.field), art.Box(590, 194 + (rank - 11) * 33, 160, 29, 8, c.field)
+    } else if page = "discord" {
+        art.Box(206, 16, 558, 164, 10, c.card), art.Box(220, 110, 400, 34, 8, c.field)
+        art.Box(206, 190, 558, 170, 10, c.card), art.Box(220, 242, 400, 34, 8, c.field)
+        art.Write("Mention", 220, 288, 100, 34, 14, c.text, true)
+        art.Box(326, 288, 206, 34, 8, c.field), art.Box(544, 288, 206, 34, 8, c.field)
     } else if !pickRange.Value {
         art.Box(206, 92, 558, 178, 10, c.card), art.Box(206, 282, 220, 92, 10, c.card)
         if pickMystery.Value {
@@ -757,7 +833,7 @@ UseTheme(name) {
         DllCall(DllCall("GetProcAddress", "ptr", ux, "ptr", 135, "ptr"), "int", skin.dark ? 2 : 3)
         DllCall(DllCall("GetProcAddress", "ptr", ux, "ptr", 136, "ptr"))
     }
-    for edit in [equipEdit, sellEdit, hookEdit]
+    for edit in edits
         edit.Opt("Background" Format("{:06X}", skin.field)), edit.SetFont("c" Format("{:06X}", skin.text))
     for btn in themeBtns
         btn.val := btn.label = name
@@ -766,7 +842,7 @@ UseTheme(name) {
 
 ShowPage(name) {
     global page := name
-    navMacro.val := name = "macro", navSettings.val := name = "settings"
+    navMacro.val := name = "macro", navRare.val := name = "rare", navDiscord.val := name = "discord", navSettings.val := name = "settings"
     ShowHuntParts()
 }
 
@@ -779,7 +855,10 @@ ShowHuntParts() {
         if !shows(part)
             part.Visible := false
     equipEdit.Visible := sellEdit.Visible := hunting ? true : false
-    hookEdit.Visible := page = "settings"
+    for edit in [hookEdit, spawnEdit, userEdit, roleEdit]
+        edit.Visible := page = "discord"
+    for rank in rareRanks
+        rareUsers[rank].Visible := rareRoles[rank].Visible := page = "rare" ? true : false
     for part in parts
         if shows(part) {
             if part.shown
@@ -787,7 +866,7 @@ ShowHuntParts() {
             else
                 part.Visible := true
         }
-    for edit in [equipEdit, sellEdit, hookEdit]
+    for edit in edits
         DllCall("InvalidateRect", "ptr", edit.Hwnd, "ptr", 0, "int", 1)
 }
 
@@ -796,6 +875,9 @@ PickMacro(choice) {
     ShowHuntParts()
     SaveChoices()
 }
+
+; The name of the picked macro in the settings
+ModeName() => pickRange.Value ? "Range" : pickIndex.Value ? "Index" : pickMystery.Value ? "Mystery" : "Hunt"
 
 ; Mystery hunt: farm one area, or go through the mystery index
 PickStyle(part, *) {
@@ -1006,7 +1088,7 @@ ShowBanner() {
     for part in parts
         if part.page != "update"
             part.ctrl.GetPos( , &y), part.ctrl.Move( , y + BannerH)
-    for edit in [equipEdit, sellEdit, hookEdit]
+    for edit in edits
         edit.GetPos( , &y), edit.Move( , y + BannerH)
     ui.Show("NA w" MenuW " h" MenuH + BannerH)
     ShowHuntParts()
@@ -1118,111 +1200,231 @@ FileHash(path) {
 
 ; ---------- DISCORD ----------
 
-; Only real Discord webhook links, so the log can never go anywhere else
-HookUrl() {
-    url := Trim(hookEdit.Value)
-    return RegExMatch(url, "^https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/[\w-]+$") ? url : ""
+; A field of the Discord page, on the box that DrawBackdrop draws for it
+HookField(x, y, w, key, hint, secret, left := 12, top := 8) {
+    edit := ui.AddEdit("x" x + left " y" y + top " w" w - left * 2 " h20 -E0x200" (secret ? " Password" : ""), IniRead(SettingsFile, "Discord", key, ""))
+    SendMessage 0x1501, 1, StrPtr(hint), edit    ; gray hint in the empty box
+    edit.OnEvent("Change", (*) => HookChanged())
+    return edit
 }
 
-HookChanged(save := true) {
-    global hookDead := false, hookFails := 0, hookNext := 0
-    if Trim(hookEdit.Value) = ""
-        hookInfo.Text := "In Discord: channel settings, Integrations, Webhooks, New Webhook, Copy Webhook URL."
+HookChanged() {
+    logHook.Reset(), spawnHook.Reset()
+    HookHints()
+    SaveChoices()
+}
+
+; What the two lines of gray text say
+HookHints() {
+    wrong := ""
+    for rank, box in rareRanks {
+        ; nothing to set for one it does not go for
+        luckyRanks[rank].Enabled := rareUsers[rank].Enabled := rareRoles[rank].Enabled := box.Value ? true : false
+        if box.Value and wrong = ""
+            wrong := BadId(rareUsers[rank]) ? RankNames[rank] ": that is not a user ID" : BadId(rareRoles[rank]) ? RankNames[rank] ": that is not a role ID" : ""
+    }
+    rareInfo.Text := wrong != "" ? wrong : "Without an own mention it uses the one of the Discord page"
+    hookInfo.Text := !hookBox.Value and logHook.Url() != "" ? "Off, so nothing is sent." : logHook.Hint()
+    if wrong := BadId(userEdit) ? "user" : BadId(roleEdit) ? "role" : ""
+        spawnInfo.Text := "That is not a " wrong " ID. It is a long number."
+    else if splitBox.Value and spawnHook.Url() = ""
+        spawnInfo.Text := spawnHook.typed = "" ? "Without a link they still go to the logs channel." : spawnHook.Hint()
     else
-        hookInfo.Text := HookUrl() = "" ? "That is not a Discord webhook link." : "Keep this link private. Anyone who has it can post in your channel."
-    if save
-        SaveChoices()
+        spawnInfo.Text := "To copy an ID: turn on Developer Mode in Discord, then right-click the user or role."
+}
+
+FlipRare(part) {
+    Flip(part)
+    HookHints()
 }
 
 ToggleHook(part) {
     Flip(part)
-    if part.Value and HookUrl() = ""
-        hookInfo.Text := "Paste a webhook link first, then the log is sent."
+    HookHints()
 }
 
-TestHook() {
-    global hookDead := false, hookFails := 0, hookNext := 0, hookTest
-    if HookUrl() = "" {
-        hookInfo.Text := "Paste a Discord webhook link first."
+ToggleSplit(part) {
+    Flip(part)
+    HookHints()
+}
+
+; The number of a user or role, also from a pasted mention like <@&123>. "" when there is none
+MentionId(edit) => RegExMatch(Trim(edit.Value), "^(?:<@[!&]?)?(\d{15,21})>?$", &id) ? id[1] : ""
+BadId(edit) => Trim(edit.Value) != "" and MentionId(edit) = ""
+
+; Who to mention for this rarity: its own user and role, or else the ones of the Discord page
+PingFor(rank) {
+    if rareUsers.Has(rank) and (MentionId(rareUsers[rank]) != "" or MentionId(rareRoles[rank]) != "")
+        return { user: MentionId(rareUsers[rank]), role: MentionId(rareRoles[rank]) }
+    return { user: MentionId(userEdit), role: MentionId(roleEdit) }
+}
+
+; Where messages about rare spawns go
+SpawnTarget() => splitBox.Value and spawnHook.Url() != "" ? spawnHook : logHook
+
+TestSpawn() {
+    if SpawnTarget().Url() = "" {
+        spawnInfo.Text := "Paste a webhook link first."
         return
     }
-    hookTest := true, hookInfo.Text := "Sending..."
-    hookQueue.Push("**Connected.** The log of " AppName " will show up here.")
+    SpawnTarget().Test("**Connected.** Rare spawns will show up here.", PingFor(0))
 }
 
-; Runs twice a second. Never waits for Discord, so the hunt is not slowed down
-DiscordTick() {
-    global hookRequest, hookSentAt, hookCount, hookNext, hookFails, hookDead, hookTest
-    now := A_TickCount
-    CollectLog(now)
-    if hookRequest {
-        code := 0, wait := 0
+; Sends something about a rare spawn, with a picture if there is one. The log says the same, so there it is
+; left out when both go to one channel
+SendSpawn(text, ping := 0, file := "") {
+    if !hookBox.Value or (to := SpawnTarget()).Url() = ""
+        return
+    to.Add({ text: "``" FormatTime(, "HH:mm:ss") "`` " text, ping: ping, file: file })
+    if to = logHook and logLines.Length
+        logLines[logLines.Length].skip := true
+}
+
+; One webhook and what still has to be sent through it
+class Hook {
+    __New(edit, info) {
+        this.edit := edit, this.info := info, this.queue := [], this.request := 0, this.sentAt := 0, this.count := 0
+        this.Reset(), this.testing := false
+    }
+    Reset() => (this.dead := false, this.fails := 0, this.next := 0)
+    typed => Trim(this.edit.Value)
+
+    ; Only real Discord webhook links, so nothing can go anywhere else
+    Url() => RegExMatch(this.typed, "^https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/[\w-]+$") ? this.typed : ""
+
+    Hint() => this.typed = "" ? "In Discord: channel settings, Integrations, Webhooks, New Webhook, Copy Webhook URL."
+        : this.Url() = "" ? "That is not a Discord webhook link." : "Keep this link private. Anyone who has it can post in your channel."
+
+    Test(text := "", ping := 0) {
+        this.Reset()
+        if this.Url() = "" {
+            this.info.Text := "Paste a Discord webhook link first."
+            return
+        }
+        this.testing := true, this.info.Text := "Sending..."
+        this.Add({ text: text = "" ? "**Connected.** Messages of " AppName " will show up here." : text, ping: ping, file: "" })
+    }
+
+    Add(message) {
+        if this.dead
+            return
+        this.queue.Push(message)
+        if this.queue.Length > 200
+            this.queue.RemoveAt(this.request ? this.count + 1 : 1)
+    }
+
+    ; Runs twice a second. Never waits for Discord, so the macro is not slowed down
+    Tick() {
+        now := A_TickCount
+        if this.request
+            return this.Answer(now)
+        if !this.queue.Length or this.dead or now < this.next or (url := this.Url()) = ""
+            return
+        ; lines of the log go together, one with a mention or a picture goes alone
+        text := "", this.count := 0, first := this.queue[1], alone := first.ping or first.file != ""
+        for line in this.queue {
+            if this.count and (alone or line.ping or line.file != "" or StrLen(text) + StrLen(line.text) > 1800)
+                break
+            text .= (text = "" ? "" : "`n") SubStr(line.text, 1, 1800), this.count += 1
+        }
+        users := "", roles := ""
+        if first.ping {
+            if id := first.ping.user
+                users := '"' id '"', text .= " <@" id ">"
+            if id := first.ping.role
+                roles := '"' id '"', text .= " <@&" id ">"
+        }
+        json := '{"username":"' AppName '","allowed_mentions":{"parse":[],"users":[' users '],"roles":[' roles ']},"content":"' JsonText(text) '"}'
         try {
-            if !hookRequest.WaitForResponse(0) {
-                if now - hookSentAt < 15000
-                    return
-                hookRequest.Abort()
+            web := ComObject("WinHttp.WinHttpRequest.5.1")
+            web.Open("POST", url, true)
+            if first.file != "" and FileExist(first.file) {
+                edge := "----snipe" A_TickCount
+                web.SetRequestHeader("Content-Type", "multipart/form-data; boundary=" edge)
+                web.Send(WithPicture(json, first.file, edge))
             } else {
-                code := hookRequest.Status
+                web.SetRequestHeader("Content-Type", "application/json")
+                web.Send(json)
+            }
+            this.request := web, this.sentAt := now
+        } catch
+            this.fails += 1, this.next := now + 10000
+    }
+
+    Answer(now) {
+        code := 0, wait := 0, first := this.queue.Length ? this.queue[1] : 0
+        try {
+            if !this.request.WaitForResponse(0) {
+                ; a picture takes longer
+                if now - this.sentAt < (first and first.file != "" ? 60000 : 15000)
+                    return
+                this.request.Abort()
+            } else {
+                code := this.request.Status
                 if code = 429
-                    try wait := Number(hookRequest.GetResponseHeader("Retry-After"))
+                    try wait := Number(this.request.GetResponseHeader("Retry-After"))
             }
         }
-        hookRequest := 0
+        this.request := 0
         if code >= 200 and code < 300 {
-            hookQueue.RemoveAt(1, Min(hookCount, hookQueue.Length)), hookNext := now + 2500
-            if hookFails
-                hookFails := 0, hookInfo.Text := "Discord works again."
-            if hookTest
-                hookInfo.Text := "It works. Look in your Discord channel.", hookTest := false
+            this.Drop(), this.next := now + 2500
+            if this.fails
+                this.fails := 0, this.info.Text := "Discord works again."
+            if this.testing
+                this.info.Text := "It works. Look in your Discord channel.", this.testing := false
         } else if code = 429
-            hookNext := now + Max(2000, Min(600, wait) * 1000 + 500)
+            this.next := now + Max(2000, Min(600, wait) * 1000 + 500)
         else if code = 401 or code = 403 or code = 404 {
-            hookDead := true, hookTest := false, hookQueue.Length := 0
-            hookInfo.Text := "Discord does not know this webhook any more. Paste a new link."
+            this.dead := true, this.testing := false, this.queue.Length := 0
+            this.info.Text := "Discord does not know this webhook any more. Paste a new link."
         } else {
-            hookFails += 1, hookNext := now + Min(60000, 3000 * 2 ** Min(5, hookFails))
-            hookInfo.Text := "Could not reach Discord" (code ? " (error " code ")" : "") ". Trying again..."
-            ; a message Discord refuses would block the rest
-            if code = 400
-                hookQueue.RemoveAt(1, Min(hookCount, hookQueue.Length))
+            this.fails += 1, this.next := now + Min(60000, 3000 * 2 ** Min(5, this.fails))
+            this.info.Text := "Could not reach Discord" (code ? " (error " code ")" : "") ". Trying again..."
+            ; a picture that does not get through is left out, and a message Discord refuses would block the rest
+            if first and first.file != "" and (code = 400 or code = 413 or this.fails >= 3)
+                first.file := ""
+            else if code = 400
+                this.Drop()
         }
-        return
     }
-    if !hookQueue.Length or hookDead or now < hookNext or (url := HookUrl()) = ""
-        return
-    text := "", hookCount := 0
-    for line in hookQueue {
-        if StrLen(text) + StrLen(line) > 1800 and hookCount
-            break
-        text .= (text = "" ? "" : "`n") SubStr(line, 1, 1800), hookCount += 1
-    }
-    try {
-        web := ComObject("WinHttp.WinHttpRequest.5.1")
-        web.Open("POST", url, true)
-        web.SetRequestHeader("Content-Type", "application/json")
-        web.Send('{"username":"' AppName '","allowed_mentions":{"parse":[]},"content":"' JsonText(text) '"}')
-        hookRequest := web, hookSentAt := now
-    } catch
-        hookFails += 1, hookNext := now + 10000
+
+    Drop() => this.queue.RemoveAt(1, Min(this.count, this.queue.Length))
+}
+
+; The message and a picture in one, the way Discord wants it, as an array of bytes
+WithPicture(json, path, edge) {
+    picture := FileRead(path, "RAW"), line := "`r`n"
+    head := "--" edge line 'Content-Disposition: form-data; name="payload_json"' line "Content-Type: application/json" line line json line
+        . "--" edge line 'Content-Disposition: form-data; name="files[0]"; filename="catch.jpg"' line "Content-Type: image/jpeg" line line
+    tail := line "--" edge "--" line
+    a := StrPut(head, "UTF-8") - 1, b := StrPut(tail, "UTF-8") - 1
+    bytes := ComObjArray(0x11, a + picture.Size + b), all := Buffer(a + picture.Size + b + 1)
+    StrPut(head, all, a, "UTF-8"), DllCall("RtlMoveMemory", "ptr", all.Ptr + a, "ptr", picture, "uptr", picture.Size), StrPut(tail, all.Ptr + a + picture.Size, b, "UTF-8")
+    DllCall("oleaut32\SafeArrayAccessData", "ptr", ComObjValue(bytes), "ptr*", &to := 0)
+    DllCall("RtlMoveMemory", "ptr", to, "ptr", all, "uptr", a + picture.Size + b)
+    DllCall("oleaut32\SafeArrayUnaccessData", "ptr", ComObjValue(bytes))
+    return bytes
+}
+
+DiscordTick() {
+    CollectLog(A_TickCount)
+    logHook.Tick(), spawnHook.Tick()
 }
 
 ; Moves finished lines of the log to the queue. A line that is still changing waits a
 ; moment, and one that keeps changing (x2 clicked) is only sent again every 30 seconds
 CollectLog(now) {
-    sending := hookBox.Value and !hookDead and HookUrl() != ""
+    on := hookBox.Value and !logHook.dead and logHook.Url() != ""
     for i, line in logLines {
         text := line.head (line.extra = "" ? "" : "`n-# " line.extra)
         if line.alert
             text := "**" text "**"
         if text = line.sent
             continue
-        if sending or (line.alert and !hookDead and HookUrl() != "") {
+        if on and !line.skip and (hookLogBox.Value or line.alert) {
             if (i = logLines.Length and now - line.changed < 2000) or (line.sent != "" and now - line.sentAt < 30000)
                 continue
-            hookQueue.Push("``" line.time "`` " text)
-            if hookQueue.Length > 200
-                hookQueue.RemoveAt(hookRequest ? hookCount + 1 : 1)
+            logHook.Add({ text: "``" line.time "`` " text, ping: 0, file: "" })
         }
         line.sent := text, line.sentAt := now
     }
@@ -1241,6 +1443,590 @@ JsonText(text) {
     return out
 }
 
+; ---------- RARE SPAWNS ----------
+; Now and then the game writes at the top "An Eternal Antenna Elk is spawning in Alien Planet!", sometimes
+; two of them below each other
+
+; Looks for that about once a second, never while aiming
+WatchSpawn(shot) {
+    static next := 0
+    now := A_TickCount
+    if now < next or now - aimedAt < 1000
+        return
+    next := now + 1000
+    ; reading the announcement is extra, so it never stops the macro
+    try {
+        for found in ReadSpawns(shot) {
+            SpawnSeen(found)
+            ; the same line stays for a few seconds
+            if found.animal != ""
+                next := now + 2500
+        }
+        ; the name could not be read, so go by what is known
+        for told in spawnTold
+            if !told.told and now - told.at > 3000
+                TellSpawn(told)
+    } catch as e
+        LogRun("Could not look for a rare spawn: " e.Message)
+}
+
+; Every announcement in this picture: { rank, animal, zone }
+ReadSpawns(shot) {
+    ; how big the letters are goes by the height of the window
+    h := shot.h, s := h / 1060, x := Max(0, shot.w // 2 - Round(h * 0.45)), y := Round(h * 0.03), w := Min(shot.w - x, Round(h * 0.9)), list := []
+    for line in LongLines(LetterShapes(shot, x, y, w, Round(h * 0.105), s * 0.8), s) {
+        texts := [ReadLine(line, -99, 2)]
+        found := ParseSpawn(texts)
+        ; blurry letters run into each other, and then the picture itself can read better
+        for ink in [SpawnInk, ColorInk]
+            if !found or found.animal = "" {
+                top := y + line.y0 - Round(8 * s)
+                texts.Push(ReadPixels(shot, x + Max(0, line.x0 - Round(60 * s)), top, Min(w, line.x1 - line.x0 + Round(120 * s)), line.y1 - line.y0 + Round(16 * s), h < 900 ? 2 : 1, ink))
+                found := ParseSpawn(texts)
+            }
+        if found
+            list.Push(found)
+    }
+    return list
+}
+
+SpawnInk(c) => 255 - Max(0, Min(255, Round((Min((c >> 16) & 255, (c >> 8) & 255, c & 255) - 40) * 1.5)))    ; also keeps the pale colored words
+ColorInk(c) => Brightest(c) >= 140 and !IsSky(c) ? 0 : 255
+
+; Letters that stand next to each other on one line, for every line long enough to be an announcement
+LongLines(letters, s) {
+    lines := []
+    loop 3 {
+        ; the height where most of them stand
+        best := 0, base := 0
+        for q in letters {
+            n := 0
+            for p in letters
+                n += Abs(p.y1 - q.y1) <= 2 * s
+            if n > best
+                best := n, base := q.y1
+        }
+        if best < 9
+            break
+        line := 0, rest := []
+        for q in letters {
+            ; g and p go below the line
+            if q.y1 >= base - 3 * s and q.y1 <= base + 8 * s and q.y0 < base - 6 * s and q.y0 > base - 27 * s {
+                if !line
+                    line := { x0: q.x0, x1: q.x1, y0: q.y0, y1: q.y1, n: 1, runs: q.runs.Clone() }
+                else
+                    line.x0 := Min(line.x0, q.x0), line.x1 := Max(line.x1, q.x1), line.y0 := Min(line.y0, q.y0), line.y1 := Max(line.y1, q.y1), line.n += 1, line.runs.Push(q.runs*)
+            } else
+                rest.Push(q)
+        }
+        if line and line.x1 - line.x0 > 250 * s
+            lines.Push(line)
+        if rest.Length = letters.Length
+            break
+        letters := rest
+    }
+    return lines
+}
+
+; The words come in with no spaces and some letters wrong, and as more than one try at the same line. The zone
+; and the rarity are easy to read, and few animals are rare enough to be announced, so those mostly
+; settle which one it is
+ParseSpawn(texts) {
+    place := 0, rank := 0, heads := [], sure := false
+    for text in texts {
+        text := RegExReplace(StrReplace(StrReplace(StrReplace(StrUpper(text), "0", "O"), "1", "I"), "|", "I"), "[^A-Z]")
+        at := 0, off := 4
+        loop StrLen(text) - 7
+            if (d := WordDistance(SubStr(text, A_Index, 8), "SPAWNING")) < off
+                off := d, at := A_Index
+        if !at
+            continue
+        sure := true
+        head := RegExReplace(SubStr(text, 1, at - 1), "[IL]S$")    ; "... is"
+        tail := RegExReplace(SubStr(text, at + 8), "^G?[IL]N")     ; "in ..."
+        heads.Push(head)
+        place := place ? place : NameAt(tail, Zones)
+        ; the rarity comes after "A" or "An", and the A can be lost
+        if !rank {
+            rank := NameAt(RegExReplace(head, "^.*?AN?(?=[A-Z]{4})"), RankNames) or NameAt(head, RankNames) or NameAt(RegExReplace(head, "^N"), RankNames)
+            rank := rank > rankBoxes.Length ? 0 : rank
+        }
+    }
+    if !sure
+        return 0
+    ; how well each animal that can be meant fits, 0 = letter by letter the same
+    best := 0, least := 1, next := 1, only := 0, count := 0, done := Map()
+    for a in Animals {
+        if a.rank > rankBoxes.Length or (place and a.zone != place) or (rank ? a.rank != rank : a.rank < 11) or done.Has(a.name)
+            continue
+        ; the list has more than one line about some animals
+        done[a.name] := true, fit := 1
+        for head in heads
+            fit := Min(fit, NameFit(head, a.name))
+        count += 1
+        if fit < least
+            next := least, least := fit, best := a
+        else
+            next := Min(next, fit)
+        only := a
+    }
+    if count = 1 and place and rank
+        best := only
+    else if !best or least > (place ? 0.6 : 0.25) or next - least < 0.15
+        best := 0
+    if best
+        return { rank: best.rank, animal: best.name, zone: best.zone }
+    return place ? { rank: rank, animal: "", zone: place } : 0
+}
+
+; The part of the name that is wrong at the place in the text where it fits best
+NameFit(text, name) {
+    name := RegExReplace(StrUpper(name), "[^A-Z]"), n := StrLen(name), least := n
+    loop Max(1, StrLen(text) - n + 1) {
+        at := A_Index
+        for len in [n, n - 1]
+            least := Min(least, WordDistance(SubStr(text, at, len), name))
+    }
+    return least / n
+}
+
+; Which of these names the text starts with, a few wrong letters counted in. 0 = none
+NameAt(text, names) {
+    best := 0, off := 1, size := 0
+    for i, item in names {
+        name := RegExReplace(StrUpper(IsObject(item) ? item.name : item), "[^A-Z]"), n := StrLen(name)
+        ; a letter or two of something else can be in the way
+        for skip in [0, 1, 2]
+            for len in [n - 1, n, n + 1] {
+                d := WordDistance(SubStr(text, 1 + skip, len), name)
+                if d <= n // 4 and (d / n < off or (d / n = off and n > size))
+                    off := d / n, size := n, best := i
+            }
+    }
+    return best
+}
+
+; Remembers an announcement. A later look at the same one can fill in what was missing
+SpawnSeen(found) {
+    now := A_TickCount, old := 0
+    while spawnTold.Length and now - spawnTold[1].at >= 180000
+        spawnTold.RemoveAt(1)
+    for told in spawnTold
+        if now - told.at < 60000 and told.zone = found.zone and (told.rank = found.rank or !told.rank or !found.rank) and (told.animal = found.animal or told.animal = "" or found.animal = "")
+            old := told
+    if old {
+        old.rank := old.rank ? old.rank : found.rank
+        old.animal := old.animal != "" ? old.animal : found.animal
+    } else
+        spawnTold.Push(old := { rank: found.rank, animal: found.animal, zone: found.zone, at: now, told: false, end: 0, again: false })
+    if !old.told and old.animal != ""
+        TellSpawn(old)
+}
+
+; Is this rarity ticked on the Rare spawns page? One that could not be read counts too, so you do not miss it
+GoesFor(rank) => !rareRanks.Has(rank) or rareRanks[rank].Value
+
+; Says it once, and remembers it to go there if this macro may do that
+TellSpawn(rare) {
+    global spawn, rangeNow
+    rare.told := true
+    where := Zones[rare.zone].name
+    Say("Rare spawn: " SpawnName(rare) " in " where)
+    SendSpawn("**" SpawnName(rare) "** is spawning in **" where "**!", GoesFor(rare.rank) ? PingFor(rare.rank) : 0)
+    if !rareMacros[ModeName()].Value or !rare.rank or !GoesFor(rare.rank)
+        return
+    if pickRange.Value
+        rangeNow := Max(0, ReadRange(lastShot))
+    if rangeNow and rangeNow < Zones[rare.zone].range
+        Say("The " SpawnName(rare) " is out of range: " where " needs " ShortNumber(Zones[rare.zone].range))
+    else if !spawn or rare.rank >= spawn.rank
+        spawn := rare
+}
+
+SpawnName(rare) => (rare.rank ? RankNames[rare.rank] : "Rare") " " (rare.animal = "" ? "animal" : rare.animal)
+
+; Goes after an announced animal if there is one. Returns what LookAndShoot returns
+TrySpawn(id) {
+    global spawn, chased, chaseZone, zone, zoneFloor
+    if !spawn
+        return 0
+    rare := spawn, spawn := 0, name := SpawnName(rare)
+    ; the minute starts once, also when it comes back after a miss
+    if rare.end ? A_TickCount >= rare.end : A_TickCount - rare.at > 90000 {
+        Say("Too late for the " name)
+        return 0
+    }
+    if !rangeNow
+        FindZone(Look(id), false)
+    if !rangeNow {
+        Say("Not going for the " name ": could not read your range")
+        return 0
+    }
+    if rangeNow < Zones[rare.zone].range {
+        Say("The " name " is out of range: " Zones[rare.zone].name " needs " ShortNumber(Zones[rare.zone].range))
+        return 0
+    }
+    deep := zone, floor := zoneFloor, x := viewX, y := viewY, got := 0
+    rare.end := rare.end ? rare.end : A_TickCount + 60000
+    try {
+        ; the floor and the zoom are read looking straight ahead
+        ViewTo(0, 0, id)
+        if ZoomToZone(id, rare.zone) {
+            ; so the words are read against the animals that live there
+            zone := chaseZone := rare.zone
+            got := SearchSpawn(id, rare, name)
+        }
+    } finally
+        zone := deep, zoneFloor := floor, chaseZone := 0
+    if got {
+        if got > 0
+            chased := rare
+        return got
+    }
+    Say("Did not find the " name ". Going on")
+    if !LuckyOff(id)
+        return -1
+    if pickRange.Value
+        return 0
+    if indexZone and !pickHunt.Value {
+        ViewTo(0, 0, id)
+        ZoomToZone(id, indexZone)
+    } else
+        ZoomToMax(id)
+    MoveMouseBy(x - viewX, y - viewY, id)
+    return 0
+}
+
+; After a miss the announced one can still be there: once more, within the same minute
+RetrySpawn() {
+    global spawn, chased
+    if chased and !spawn and !chased.again and A_TickCount < chased.end
+        chased.again := true, spawn := chased
+    chased := 0
+}
+
+; Looks at what moves and sweeps over the zone, until the time is up. Only shoots a word of this rarity
+SearchSpawn(id, rare, name) {
+    global phase := "Looking for the " name
+    Say(phase "...")
+    rows := rare.zone = 1 ? [330, 430] : SweepRows
+    steps := SweepWidth * 2 // SweepStep
+    loop {
+        for py in rows {
+            ViewTo(0, py, id)
+            Pause2(SettleTime + 30, id)
+            shot := Look(id)
+            if ScreenKind(shot) = "scope" and list := MovingThings(id, &shot) {
+                fx := viewX * pxPerCount - 1280, fy := viewY * pxPerCount - 684
+                for q in list {
+                    if A_Index > 12
+                        break
+                    ViewTo(q.x + fx, q.y + fy, id)
+                    if got := LookForSpawn(id, rare)
+                        return got
+                }
+            }
+            side := viewX > 0 ? -1 : 1
+            loop steps + 1 {
+                if A_TickCount >= rare.end
+                    return 0
+                ViewTo(side * (-SweepWidth + (A_Index - 1) * SweepStep), py, id)
+                if got := LookForSpawn(id, rare)
+                    return got
+            }
+        }
+    }
+}
+
+LookForSpawn(id, rare) {
+    Pause2(SettleTime, id)
+    shot := Look(id)
+    if ScreenKind(shot) != "scope"
+        return InScope(id) ? 0 : -1
+    label := FindLabel(shot)
+    if !label or label.rank != rare.rank or OtherSpecies(shot, label, rare.animal)
+        return 0
+    s := shot.w / 2560, seenAt := A_TickCount, x := viewX * pxPerCount + label.x / s - 1280, y := viewY * pxPerCount + label.y * 1369 / shot.h - 684 + 50
+    if luckyRanks.Has(rare.rank) and luckyRanks[rare.rank].Value {
+        LuckyOn(id)
+        ; it walked on in the meantime
+        shot := Look(id), now := FindLabel(shot)
+        if now and now.rank = rare.rank
+            label := now, seenAt := A_TickCount, x := viewX * pxPerCount + label.x / s - 1280, y := viewY * pxPerCount + label.y * 1369 / shot.h - 684 + 50
+    }
+    ; the careful way of aiming, as there is only one of it
+    return AimThing(id, rare.rank, label, seenAt, x, y) ? rare.rank : 0
+}
+
+; true when the animal under this word is clearly not the announced one. Only asked where more than one
+; kind of this rarity lives, and in doubt it is shot
+OtherSpecies(shot, label, wanted) {
+    if wanted = "" or NoLooks.Has(wanted)
+        return false
+    kinds := Map()
+    for a in Animals
+        if a.zone = zone and a.rank = label.rank
+            kinds[a.name] := true
+    if kinds.Count < 2
+        return false
+    animal := { rank: label.rank, looks: 0, votes: Map() }
+    Recognize(shot, label, animal)
+    if !(best := Guess(animal)) or best.name = wanted
+        return false
+    ; colors from a menu picture say less
+    return animal.votes[best.name] - animal.votes.Get(wanted, 0) >= (RealLooks.Has(wanted) ? 0.1 : 0.2)
+}
+
+; ---------- LUCKY SNIPE ----------
+; The card with the clover at the right of the scope. It is purple when on and gray when off. Q turns it on
+; and off. With none left the game could offer to buy one, so it only turns it on when it can read that
+; some are ready
+
+; 1 = on, -1 = off, 0 = not to be seen
+LuckyState(shot) {
+    static spots := [[260, -34], [100, -34], [258, 35], [102, 35], [252, -105], [108, -105]]
+    on := 0, off := 0
+    for p in spots {
+        c := Pixel(shot.bits, shot.w, shot.h, shot.w - p[1], shot.h // 2 + p[2]), red := (c >> 16) & 255, green := (c >> 8) & 255, blue := c & 255
+        if blue > 190 and blue - green > 100 and blue - red > 40
+            on += 1
+        else if Max(red, green, blue) - Min(red, green, blue) < 45 and Max(red, green, blue) > 65 and Max(red, green, blue) < 170
+            off += 1
+    }
+    return on >= 5 ? 1 : off >= 5 ? -1 : 0
+}
+
+; Is at least one ready? The green text on the card, like "4 READY". The number itself is often misread, so
+; it goes by its shape: something in front of READY that is not a 0
+LuckyReady(shot) {
+    static w := 200, h := 52
+    Green(c) => ((c >> 8) & 255) > 150 and ((c >> 8) & 255) - (c & 255) > 60 and ((c >> 8) & 255) - ((c >> 16) & 255) > 50
+    x0 := shot.w - 285, y0 := shot.h // 2 - 174, word := false
+    for size in [2, 1, 3] {
+        ; other words in front of it, like NOT READY, do not count
+        if RegExMatch(StrUpper(ReadPixels(shot, x0, y0, w, h, size, (c) => Green(c) ? 0 : 255)), "^(.*)REA[DO0]Y", &text) and !(text[1] ~= "[A-Z]{2}") {
+            word := true
+            break
+        }
+    }
+    if !word
+        return false
+    ; the number is what comes before the first wide gap
+    first := -1, last := -1, top := h, low := -1
+    loop w {
+        x := A_Index - 1, any := false
+        loop h
+            if Green(Pixel(shot.bits, shot.w, shot.h, x0 + x, y0 + A_Index - 1)) {
+                any := true
+                if first < 0 or x - last < 6
+                    top := Min(top, A_Index - 1), low := Max(low, A_Index - 1)
+            }
+        if any {
+            if first >= 0 and x - last >= 6
+                break
+            first := first < 0 ? x : first, last := x
+        }
+    }
+    wide := last - first + 1, tall := low - top + 1
+    ; without a number this is the whole word
+    if first < 0 or last > 110 or tall < 14 or wide > tall * 3.2
+        return false
+    if wide > tall * 1.1
+        return true
+    ; a 0 is a ring: empty from almost the top to almost the bottom, with something all around. A 6, 8 or 9
+    ; has a bar, so its holes are smaller or not in the middle
+    empty := 0, most := 0, mid := 0, middle := x0 + (first + last) // 2
+    loop tall {
+        y := y0 + top + A_Index - 1, left := false, right := false
+        if Green(Pixel(shot.bits, shot.w, shot.h, middle, y)) {
+            empty := 0
+            continue
+        }
+        loop wide
+            if Green(Pixel(shot.bits, shot.w, shot.h, x0 + first + A_Index - 1, y))
+                left := left or x0 + first + A_Index - 1 < middle, right := right or x0 + first + A_Index - 1 > middle
+        empty := left and right ? empty + 1 : 0
+        if empty > most
+            most := empty, mid := top + A_Index - empty / 2
+    }
+    over := Green(Pixel(shot.bits, shot.w, shot.h, middle, y0 + top + 1)) and Green(Pixel(shot.bits, shot.w, shot.h, middle, y0 + low - 1))
+    return !(over and most >= tall * 0.45 and Abs(mid - (top + low + 1) / 2) <= tall * 0.09)
+}
+
+; Remembered in the settings too, so it is also turned off after a stop or a restart
+SetLucky(on) {
+    global luckyUsed := on
+    IniWrite on ? 1 : 0, SettingsFile, "LuckySnipe", "LeftOn"
+}
+
+PressLucky() {
+    Send "{q down}"
+    Sleep 60
+    Send "{q up}"
+}
+
+; Turns it on for a rare animal. When that does not work the animal is shot without it
+LuckyOn(id) {
+    loop 2 {
+        shot := Look(id)
+        if LuckyState(shot) = 1 {
+            ; also when you had it on yourself: it goes off after the shot
+            if !luckyUsed
+                SetLucky(true)
+            return true
+        }
+        if LuckyState(shot) != -1 or ScreenKind(shot) != "scope"
+            return false
+        if !LuckyReady(shot) {
+            Say("No Lucky Snipe ready, so it goes without")
+            return false
+        }
+        Check(id)
+        SetLucky(true)
+        PressLucky()
+        start := A_TickCount
+        while A_TickCount - start < 900 {
+            Pause2(40, id)
+            if LuckyState(Look(id)) = 1 {
+                Say("Lucky Snipe on")
+                return true
+            }
+        }
+    }
+    return false
+}
+
+; Turns it off again, and only goes on when it has seen that it is off. Returns false when the scope closed
+LuckyOff(id) {
+    if !luckyUsed
+        return true
+    start := A_TickCount, pressed := -9999, seen := 0
+    while A_TickCount - start < 9000 {
+        shot := Look(id)
+        if ScreenKind(shot) != "scope" {
+            if !InScope(id)
+                return false
+            continue
+        }
+        now := LuckyState(shot), seen := now = -1 ? seen + 1 : 0
+        ; right after the key the game can still show the old state
+        if seen >= 3 and A_TickCount - pressed > 500 {
+            SetLucky(false)
+            Say("Lucky Snipe off")
+            return true
+        }
+        if now = 1 and A_TickCount - pressed > 1300 {
+            Check(id)
+            PressLucky()
+            pressed := A_TickCount
+        }
+        Pause2(80, id)
+    }
+    throw HuntStop("Could not see Lucky Snipe go off")
+}
+
+; Goes back into the scope if needed to turn it off. Until that is done nothing else is shot
+LuckyBack(id, landed := false) {
+    global viewX, viewY
+    while luckyUsed {
+        if !InScope(id) {
+            if ScreenKind(Look(id)) = "movie"
+                FinishCatch(id)
+            Say("Going back in to turn Lucky Snipe off")
+            LeaveRange(id)
+            CloseAnimals(id)
+            ReachLine(id, landed)
+            landed := false
+            WaitForScope(id)
+            viewX := 0, viewY := 0
+        }
+        LuckyOff(id)
+    }
+}
+
+; When the macro stops: one quick try, without going anywhere. true when it is off
+LuckyStop() {
+    try {
+        loop 2 {
+            if !(hwnd := WinActive(Roblox)) or !(shot := Capture(hwnd)) or ScreenKind(shot) != "scope"
+                return false
+            if LuckyState(shot) = -1 {
+                SetLucky(false)
+                return true
+            }
+            if A_Index = 2 or LuckyState(shot) != 1
+                return false
+            PressLucky()
+            Sleep 400
+        }
+    }
+    return false
+}
+
+; Which announced animal this shot can have hit, or 0. Also one it came across without going after it
+AnnouncedShot(rank) {
+    global chased
+    rare := chased, chased := 0
+    if rare
+        return { rank: rare.rank, animal: rare.animal, wanted: true, picture: "", sure: false }
+    for told in spawnTold
+        if told.rank = rank and told.animal != "" and A_TickCount - told.at < 180000
+            return { rank: told.rank, animal: told.animal, wanted: false, picture: "", sure: false }
+    return 0
+}
+
+; Keeps the last 20 pictures of these catches
+CatchPicture(shot) {
+    static n := 0
+    if !photoBox.Value or rareShot.sure
+        return
+    if rareShot.picture = "" {
+        n := Mod(n, 20) + 1
+        DirCreate A_ScriptDir "\shots"
+        rareShot.picture := A_ScriptDir "\shots\rare" Format("{:02}", n) ".jpg"
+    }
+    if !SaveJpeg(shot, rareShot.picture)
+        rareShot.picture := ""
+}
+
+; Tells which announced animal it caught, with the picture
+TellCatch() {
+    global rareShot
+    rare := rareShot, rareShot := 0
+    if !rare or (!rare.wanted and caught != rare.animal)
+        return
+    name := rare.animal = "" or caught = "" or caught = rare.animal ? SpawnName({ rank: rare.rank, animal: caught != "" ? caught : rare.animal }) : caught
+    Say("Caught the " name)
+    SendSpawn("Caught the **" name "**!", 0, rare.picture)
+}
+
+; In the shooting range: leaves it, goes to the line and hunts the announced animal. After that RangeRounds
+; walks back in
+SpawnFromRange(id) {
+    global viewX, viewY, hunts, caught, rareShot
+    Say("Leaving the range for the " SpawnName(spawn))
+    LeaveRange(id)
+    CloseAnimals(id)
+    ReachLine(id)
+    WaitForScope(id)
+    viewX := 0, viewY := 0
+    ReadyScope(id)
+    while spawn {
+        rank := TrySpawn(id)
+        if rank < 1
+            break
+        if ShotHit(id) {
+            hunts += 1, caught := "", rareShot := AnnouncedShot(rank)
+            Say("Shot the " RankNames[rank])
+            FinishCatch(id)
+            TellCatch()
+            break
+        }
+        Say("Missed. Trying again...")
+        RetrySpawn()
+    }
+}
+
 ; ---------- SHOOTING RANGE ----------
 ; Clicks every purple x2 bubble, and walks into your shooting range whenever you are not in it
 RangeRounds(id) {
@@ -1249,6 +2035,14 @@ RangeRounds(id) {
     outSince := A_TickCount - 2500
     inSince := 0, before := 0, short := 0    ; when it got in, the clicks then, and short stays in a row
     loop {
+        if spawn or luckyUsed {
+            if spawn
+                SpawnFromRange(id)
+            if luckyUsed
+                LuckyBack(id)
+            inSince := 0, outSince := A_TickCount
+            continue
+        }
         shot := Look(id)
         if !AtRange(shot) {
             outSince := outSince ? outSince : A_TickCount
@@ -1305,6 +2099,13 @@ GoToRange(id) {
         ; a catch can take 20 seconds
         if A_TickCount - start > 30000
             throw HuntStop("Cannot go to the shooting range (I see: " kind ")")
+        ; a catch is still going, and it ends with a click
+        if kind = "movie" {
+            Say("Waiting for the catch...")
+            FinishCatch(id)
+            start := A_TickCount
+            continue
+        }
         ; E leaves the scope. Only when it is really open, as the key does other things at home
         if kind = "scope" and A_TickCount - pressed > 3000 and ScopeZoom(shot) >= 0 and InScope(id) {
             Say("Leaving the scope...")
@@ -1578,9 +2379,12 @@ Hunt() {
 }
 
 HuntRounds(id) {
-    global hunts, viewX, viewY, pxPerCount, sinceEquip, equipFails, sinceSell, sellFails, indexCheck, indexShots, caught
+    global hunts, viewX, viewY, rareShot, sinceEquip, equipFails, sinceSell, sellFails, indexCheck, indexShots, caught
     landed := false    ; straight from a catch, so it is known which way the line is
     loop {
+        ; before anything else is shot or done
+        if luckyUsed
+            LuckyBack(id, landed), landed := false
         if !InScope(id) {
             if ScreenKind(Look(id)) = "movie" {
                 ; a catch is still going
@@ -1625,20 +2429,7 @@ HuntRounds(id) {
         if indexing and GoToIndexZone(id)
             rank := FindForIndex(id)
         else {
-            Say("Zooming to max range...")
-            ZoomToMax(id)
-            FindZone(Look(id))
-            if !pxPerCount {
-                ; the measuring needs walls and trees, so first get the scope out of the sky
-                if ScopeSky(Look(id)) > 0.3 {
-                    pxPerCount := Number(IniRead(SettingsFile, "Scope", "PixelsPerStep", 3.25))
-                    AlignScope(id)
-                    pxPerCount := 0
-                }
-                Calibrate(id)
-            }
-            AlignScope(id)
-            FindZone(Look(id))
+            ReadyScope(id)
             if indexing {
                 CheckIndexRange()
                 ZoomToZone(id, indexZone)
@@ -1648,21 +2439,42 @@ HuntRounds(id) {
         }
         if rank and !ShotHit(id) {
             Say("Missed. Trying again...")
+            RetrySpawn()
             continue
         }
         if rank {
             LogScan(rank)
             hunts += 1, sinceEquip += 1, sinceSell += 1
             Say("Shot " (RankNames[rank] ~= "^[AEIU]" ? "an " : "a ") RankNames[rank] ". Total shots: " hunts (seen.Length ? "`nSaw: " ListText(seen) : ""))
-            caught := "", indexShots += 1
+            caught := "", indexShots += 1, rareShot := AnnouncedShot(rank)
             FinishCatch(id)
             landed := true
+            TellCatch()
             if indexing and !pickMystery.Value
                 IndexCaught()
             else if FillsMystery()
                 indexCheck := true    ; it looks like any other animal until it is caught, so look after every shot
         }
     }
+}
+
+; Zooms to max range, reads your range and points the scope straight at the field
+ReadyScope(id) {
+    global pxPerCount
+    Say("Zooming to max range...")
+    ZoomToMax(id)
+    FindZone(Look(id))
+    if !pxPerCount {
+        ; the measuring needs walls and trees, so first get the scope out of the sky
+        if ScopeSky(Look(id)) > 0.3 {
+            pxPerCount := Number(IniRead(SettingsFile, "Scope", "PixelsPerStep", 3.25))
+            AlignScope(id)
+            pxPerCount := 0
+        }
+        Calibrate(id)
+    }
+    AlignScope(id)
+    FindZone(Look(id))
 }
 
 ; Is the scope open? Flashes in the game color its black edge for a moment, so look again before saying no
@@ -1804,6 +2616,8 @@ Rejoin(id) {
 ; Opens Snipe for Animals and waits for it to load. True when you are at home in it
 LoadGame(id) {
     global huntWin, pxPerCount, walkSide, openFirst
+    ; another server, where that animal is not
+    global spawn := 0, chased := 0, rareShot := 0, rangeNow := 0
     Say("Opening Snipe for Animals...")
     try OpenGame()
     catch
@@ -2144,7 +2958,7 @@ StayAwake(on) {
     InstallKeybdHook on
 }
 
-; A message that also goes to Discord when only the link is filled in
+; A message that also goes to Discord when the whole log does not
 Alert(text) {
     Say(text)
     MarkAlert()
@@ -2155,7 +2969,7 @@ Pause2(ms, id) {
     end := A_TickCount + ms
     ; Saves what the last look saw. Done here so it never delays a decision
     if lastShot
-        RecordShot(lastShot, pickRange.Value ? RecordRange : RecordEvery)
+        RecordShot(lastShot, pickRange.Value ? RecordRange : RecordEvery), WatchSpawn(lastShot)
     while A_TickCount < end {
         Check(id)
         Sleep Min(20, Max(1, end - A_TickCount))
@@ -3070,6 +3884,8 @@ Least(sweep) {
 
 ; Returns the rarity it shot, 0 to keep looking, or -1 when the scope closed
 LookAndShoot(id, least) {
+    if rank := TrySpawn(id)
+        return rank
     Pause2(SettleTime, id)
     shot := Look(id)
     if ScreenKind(shot) != "scope" {
@@ -3283,7 +4099,7 @@ ReadZoneName(shot) {
 ; An index hunt stands at the start of another zone, so it sees that one and the one behind it
 Candidates(rank) {
     list := [], last := zone, first := zone - 1
-    if indexZone and (pickMystery.Value or (pickIndex.Value and indexNeed.Length))
+    if !chaseZone and indexZone and (pickMystery.Value or (pickIndex.Value and indexNeed.Length))
         ; in the index also the zone before, as its animals stand right in front of you
         first := pickMystery.Value ? indexZone : Max(1, indexZone - 1), last := Min(indexZone + 1, zone ? zone : 99)
     if zone or last != zone
@@ -3422,11 +4238,11 @@ LogScan(rank) {
 ; Points at the animal and shoots. Animals keep walking, so it measures how fast this one
 ; goes and aims at where it will be when the shot goes off.
 Aim(id, rank) {
-    global shotColors
+    global shotColors, aimedAt
     static ClickDelay := 45, StepTime := 130
     start := A_TickCount, speed := 0, lastAt := 0, lastX := 0, lastY := viewY, tries := 0, missed := 0, windows := 0, closed := 0
     while A_TickCount - start < 2500 {
-        at := A_TickCount
+        at := aimedAt := A_TickCount
         shot := Look(id)
         ; a window was closed during this look. What was measured before it is old, and its time does not count
         if popupAt >= at {
@@ -3522,10 +4338,18 @@ FinishCatch(id) {
                 ; the text still says CLICK TO SKIP, which the game offers for most animals
                 early := A_TickCount - start < 1500
                 asked := asked ? asked : A_TickCount
-                if pickIndex.Value and !early and caught = "" and A_TickCount - asked < 3500 {
+                ; not skipped right away when a picture of it is wanted
+                if rareShot and early {
+                    Pause2(100, id)
+                    continue
+                }
+                if (pickIndex.Value or rareShot) and !early and caught = "" and A_TickCount - asked < 3500 {
                     now := ReadCatchName(shot)
-                    if now != "" and now = lastRead
+                    if now != "" and now = lastRead {
                         caught := now
+                        if rareShot
+                            CatchPicture(shot), rareShot.sure := true
+                    }
                     lastRead := now
                     Pause2(200, id)
                     continue
@@ -3534,6 +4358,8 @@ FinishCatch(id) {
                 ; home and could open the shooting range, so wait before trying again.
                 ; This spot is up in the sky there
                 if A_TickCount - clicked > 3000 {
+                    if rareShot
+                        CatchPicture(shot)
                     ClickAt(shot, 860, 150)
                     clicked := A_TickCount
                 }
@@ -3628,8 +4454,8 @@ LetterBands(shot, x0, y0, w, h, s) {
 }
 
 ; Every letter is closed in by its black outline, so it is a separate shape.
-; Keeps shapes with the height of label letters and joins neighbours into lines.
-LetterLines(shot, x0, y0, w, h, s) {
+; Keeps shapes with the height of label letters, sorted from left to right.
+LetterShapes(shot, x0, y0, w, h, s) {
     runs := [], parent := [], prev := [], bands := LetterBands(shot, x0, y0, w, h, s), at := 1
     if !bands.Length
         return []
@@ -3690,11 +4516,17 @@ LetterLines(shot, x0, y0, w, h, s) {
         if !cut and high >= 14 * s and high <= 29 * s and wide >= 2 * s and wide <= 34 * s
             letters[i] := q, order .= q.x0 "." i "`n"
     }
+    list := []
+    loop parse Sort(RTrim(order, "`n"), "N"), "`n"
+        if A_LoopField != ""
+            list.Push(letters[Integer(StrSplit(A_LoopField, ".")[2])])
+    return list
+}
+
+; Joins neighbours into lines
+LetterLines(shot, x0, y0, w, h, s) {
     lines := []
-    loop parse Sort(RTrim(order, "`n"), "N"), "`n" {
-        if A_LoopField = ""
-            continue
-        q := letters[Integer(StrSplit(A_LoopField, ".")[2])]
+    for q in LetterShapes(shot, x0, y0, w, h, s) {
         home := 0
         for line in lines
             if Abs(line.y0 - q.y0) <= 4 * s and Abs(line.y1 - q.y1) <= 4 * s and q.x0 - line.x1 <= 13 * s and q.x0 > line.x0 {
@@ -3904,7 +4736,7 @@ AddLog(text) {
             return
         last.head := head, last.extra := extra, last.changed := A_TickCount
     } else
-        logLines.Push({ time: FormatTime(, "HH:mm:ss"), head: head, extra: extra, changed: A_TickCount, sent: "", sentAt: 0, alert: false })
+        logLines.Push({ time: FormatTime(, "HH:mm:ss"), head: head, extra: extra, changed: A_TickCount, sent: "", sentAt: 0, alert: false, skip: false })
     if logLines.Length > 50
         logLines.RemoveAt(1)
     DrawLog()
@@ -6392,13 +7224,13 @@ FloorUnder(shot, label, &another := false) {
 ; Like Aim, but follows the animal itself. The label only shows while the crosshair is on the
 ; animal, and a small one walks out from under it before the first shot
 AimThing(id, rank, label, seenAt, atX, atY) {
-    global shotColors
+    global shotColors, aimedAt
     static ClickDelay := 45
     start := A_TickCount, speed := 0, tries := 0, missed := 0, blind := 0, high := 0, windows := 0, closed := 0
     ; positions in the field, whatever way the scope points. seen = when it was there
     x := atX, y := atY, lastAt := seenAt, track := []
     while A_TickCount - start < 3500 {
-        at := A_TickCount, shot := Look(id)
+        at := aimedAt := A_TickCount, shot := Look(id)
         if popupAt >= at {
             if popupAt != closed and (windows += 1) > 3
                 break
@@ -6411,7 +7243,7 @@ AimThing(id, rank, label, seenAt, atX, atY) {
         s := shot.w / 2560, baseX := viewX * pxPerCount - 1280, baseY := viewY * pxPerCount - 684
         label := FindLabel(shot)
         ; another animal got in front. The mystery hunt takes that one just as well
-        if label and label.rank != rank and !pickMystery.Value
+        if label and label.rank != rank and (chaseZone or !pickMystery.Value)
             label := 0
         guessX := x + speed * Min(500, at - lastAt)
         ; lost for a moment: it may have turned around, so look wider from where it was
@@ -6516,6 +7348,8 @@ FindForIndex(id) {
         Say(phase)
         if sweep = 1
             visited := []
+        if rank := TrySpawn(id)
+            return Max(0, rank)
         if rank := VisitMoving(id, turn)
             return Max(0, rank)
         if rank := VisitThings(id, turn, visited)
@@ -6635,6 +7469,8 @@ LastOneLeft(animal, votes, missed) {
 ; Returns the rarity it shot, 0 to keep looking, or -1 when the scope closed
 ; top = how high the top of the walking animal is that the scope was pointed at, in the field
 LookForIndex(id, turn, top := "") {
+    if spawn
+        return TrySpawn(id)
     Pause2(SettleTime, id)
     shot := Look(id)
     if ScreenKind(shot) != "scope" {
