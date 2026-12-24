@@ -2,42 +2,43 @@
 
 # Snipe For Animals Macro
 
-An AutoHotkey v2 macro for the Roblox game **Snipe for Animals**. It works by looking at the screen and using your mouse and keyboard.
+A macro that plays the Roblox game **Snipe for Animals** for you. It watches your screen and moves the mouse and keyboard like you would. It's written in AutoHotkey v2.
 
-## What it does
+## What it can do
 
-- **Hunt animals**: walks to the shooting line, zooms in, looks for the rarest animal you allow and shoots it, over and over. You pick the rarities.
-- **Index hunt**: reads your Animal Index, goes to the first zone you haven't finished, hunts what is missing and claims the reward.
-- **Shooting range**: clicks every purple x2 bubble.
-- **Equip best** and **Sell all** every few shots. It equips your best animals before it sells the rest.
-- **Reconnect on disconnect**, for Hunt animals and Index hunt.
-- **Advanced mode**: draws boxes on Roblox around what the macro sees, aims at and clicks.
-- A log on the screen, a log to your own Discord channel, and a dark and light theme.
+**Hunt animals** is the main one. It walks up to the line, zooms in, finds the rarest animal it can and shoots it, then does it all again. You choose which rarities it's allowed to shoot.
 
-## How to use it
+**Index hunt** fills in your Animal Index. It checks which zone you haven't finished, hunts the animals you're missing there and claims the reward when you're done.
+
+**Shooting range** clicks the purple x2 bubbles for you.
+
+You can also have it:
+
+- equip your best animals every few shots
+- sell everything in your backpack every few shots (it always equips your best ones first)
+- rejoin if you get disconnected
+- send its log to your Discord
+- draw boxes around whatever it sees and aims at, which is fun to watch (that's Advanced mode)
+
+## Getting started
 
 1. Install [AutoHotkey v2](https://www.autohotkey.com/).
-2. On this page, click **Code**, then **Download ZIP**, and extract it. Keep all the files together in one folder.
-3. Open Roblox and join Snipe for Animals.
-4. Double-click `snipe-macros.ahk`, pick a macro and press **F7**.
+2. Click the green **Code** button up top, hit **Download ZIP** and extract it. Keep the files together, the macro needs them.
+3. Join Snipe for Animals and maximize Roblox.
+4. Open `snipe-macros.ahk`, pick what you want it to do and press **F7**.
 
-| Key | What it does |
-|---|---|
-| F7 | Start or stop |
-| F8 | Emergency stop, closes the macro |
+Press **F7** again to stop. If something goes wrong, **F8** closes the macro right away.
 
-For the shooting range, open the range in the game first.
+Using the shooting range? Open the range in the game before you start.
 
-## Good to know
+## Before you run it
 
-- It is made for a 1920 x 1080 screen with Roblox maximized, and also works at 2560 x 1440. Other screen sizes may not work as well.
-- It only plays while Roblox is the window in front, so you can't use the PC for other things at the same time.
-- **Sell all can't be undone.** It is off until you tick it.
-- Your settings are saved in `settings.ini`. If you use Discord, your webhook link is in there too, so don't share that file.
-- Macros may be against the rules of Roblox or the game. Use it at your own risk.
+- It's made for a 1920 x 1080 screen. 2560 x 1440 works too, but I can't promise anything on other sizes.
+- Roblox has to stay in front the whole time, so you can't really use your PC while it's running.
+- Selling can't be undone! It's off until you turn it on.
+- Don't share your `settings.ini`. If you set up Discord, your webhook link is in there.
+- Macros might be against the rules of Roblox or the game, so use it at your own risk.
 
-Not made by or connected to Roblox or the makers of Snipe for Animals. Some of the animal colors come from the pictures on [snipeforanimals.app](https://snipeforanimals.app/animals).
+If it does something weird, open an issue and tell me what happened. A screenshot helps a lot.
 
-## License
-
-Copyright (C) 2026 Jackappleteam. Free to use, change and share under the [GPL-3.0](LICENSE). If you share your own version, its code has to be shared under the GPL-3.0 too.
+This is a fan project and has nothing to do with Roblox or the people who made the game. Some of the animal colors come from the pictures on [snipeforanimals.app](https://snipeforanimals.app/animals).
