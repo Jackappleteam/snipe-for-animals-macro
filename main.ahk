@@ -12,6 +12,16 @@
 
 Version := "1.3.0"     ; must be the same as the release on GitHub, or the update banner never goes away
 
+; Opened from inside the zip, Windows only takes this one file out of it, and nothing works without the others
+if !FileExist(A_ScriptDir "\animals.txt") {
+    MsgBox("You need to unzip the macro before you can use it.`n`n"
+        . "1. Go to the zip file you downloaded`n"
+        . "2. Right-click it and choose Extract All`n"
+        . "3. Open the new folder and run main.ahk from there`n`n"
+        . "Already unzipped it? Then keep main.ahk in the same folder as animals.txt.", "Unzip the macro first", "Icon! 0x40000")
+    ExitApp
+}
+
 ; ---------- SETTINGS ----------
 ScanEvery  := 40       ; ms between looks at the screen
 AfterClick := 250      ; ms to wait after a click so the bubble can disappear
