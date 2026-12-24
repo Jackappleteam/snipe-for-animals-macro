@@ -9,7 +9,7 @@
 ;  Macros only look and click while Roblox is the active window.
 ; ============================================================
 
-Version := "1.1.0"     ; must be the same as the release on GitHub, or the update banner never goes away
+Version := "1.2.0"     ; must be the same as the release on GitHub, or the update banner never goes away
 
 ; ---------- SETTINGS ----------
 ScanEvery  := 40       ; ms between looks at the screen
@@ -2481,13 +2481,14 @@ FindAndShoot(id) {
         py := SweepRows[Mod(sweep - 1, SweepRows.Length) + 1]
         ; start at the side where the view already is
         side := viewX > 0 ? -1 : 1
-        if sweep > 1 or !(rank := ScanMoving(id, py, Least(sweep)))
+        ; the braces matter: without them the else belongs to the loop, and a shot that hit is forgotten
+        if sweep > 1 or !(rank := ScanMoving(id, py, Least(sweep))) {
             loop steps + 1 {
                 ViewTo(side * (-SweepWidth + (A_Index - 1) * SweepStep), py, id)
                 if rank := LookAndShoot(id, Least(sweep))
                     return Max(0, rank)
             }
-        else if rank != "seen"
+        } else if rank != "seen"
             return Max(0, rank)
         loop 3 {
             animal := NextBest(6000)
