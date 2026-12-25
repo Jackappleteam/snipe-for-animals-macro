@@ -2588,7 +2588,8 @@ ReadyScope(id) {
 InScope(id) {
     loop 7 {
         shot := Look(id), kind := ScreenKind(shot)
-        if kind = "scope"
+        ; pointed at a dark cave everything looks black, but the zoom bar is still there
+        if kind = "scope" or (kind = "dark" and ZoomBar(shot))
             return true
         if kind = "movie" or (kind = "home" and PawButton(shot))
             return false
