@@ -2493,7 +2493,7 @@ HuntRounds(id) {
             equipped := false
             ; nothing else to do first: start walking right away, and look around on the way
             if sellNow or (equipBox.Value and sinceEquip >= ShotCount(equipEdit)) or (pickIndex.Value and (indexCheck or !indexNeed.Length)) or (FillsMystery() and indexCheck)
-                Pause2(landed ? AfterCatch : 0, id)
+                Pause2(!landed ? 0 : sellNow or (equipBox.Value and sinceEquip >= ShotCount(equipEdit)) ? AfterCatch : 150, id)
             else if landed and !needReset
                 Send "{" WalkKey " down}"
             LeaveRange(id)
@@ -5936,7 +5936,25 @@ ReadIndex(id) {
     Say("Reading your animal index...")
     if !(win := OpenIndex(id))
         throw HuntStop("Could not open the animal index")
-    if OnMysteryTab(Look(id), win) {
+    ; the same number of animals as when it was read means nothing new, so the list it made then still counts. Not
+    ; when many shots gave nothing new, in case that list is wrong
+    loop 6 {
+        ; it cannot be read while the window still opens
+        if count := UnlockedCount(lastShot, win)
+            break
+        Pause2(50, id), Look(id)
+    }
+    if count and indexShots < 8 and SameIndex(count) {
+        CloseIndex(id)
+        indexCheck := false
+        ShowIndex()
+        Say("Index: nothing new, " Zones[indexZone].name " is still missing " JoinNames(indexNeed))
+        return
+    }
+    ; it bounces a bit while it opens, so measure it again now that it stands still
+    Pause2(60, id)
+    win := FindIndex(Look(id)) || win
+    if OnMysteryTab(lastShot, win) {
         ; it opens where you left it
         ClickAt(lastShot, win.x + 197 * win.k, win.y + 200 * win.ky)
         Pause2(600, id)
@@ -5976,12 +5994,34 @@ ReadIndex(id) {
         throw HuntEnd("Your index is finished" (unknown = "" ? "" : ", except what I don't know yet: " unknown))
     }
     indexZone := target, indexNeed := need, indexCheck := false, indexShots := 0
+    IniWrite count ? count "|" Zones[target].name "|" JoinNames(need) : "", SettingsFile, "Index", "Seen"
     ShowIndex()
     Say("Index: " Zones[target].name ", still missing " JoinNames(need))
 }
 
 ; Zones claimed in an earlier run don't need another look. But if the zone it sees first should be
 ; finished and is not, this is another account, so then it forgets them
+; Takes over the zone and the missing animals from the last time it read the index, if the number is still the same
+SameIndex(count) {
+    global indexZone, indexNeed
+    seen9 := StrSplit(IniRead(SettingsFile, "Index", "Seen", ""), "|")
+    if seen9.Length != 3 or seen9[1] != count
+        return false
+    place := 0, need := []
+    for i, z in Zones
+        if z.name = seen9[2]
+            place := i
+    if !place
+        return false
+    for name in IndexNames(place)
+        if InStr(", " seen9[3] ", ", ", " name ", ")
+            need.Push(name)
+    if !need.Length or need.Length != StrSplit(seen9[3], ", ").Length
+        return false
+    indexZone := place, indexNeed := need
+    return true
+}
+
 SkipClaimed(id, win) {
     for name in StrSplit(IniRead(SettingsFile, "Index", "Claimed", ""), "|")
         for i, z in Zones
@@ -6228,24 +6268,27 @@ IndexBarEnd(shot, x, y, dx, dy) {
 
 ; The blue "Animal Index" bar: its left top corner in a 2560 x 1369 picture and its size. Or 0
 FindIndex(shot) {
-    y := 40
-    while y < 700 {
-        if IsIndexBar(At(shot, 1240, y)) {
-            top := IndexBarEnd(shot, 1240, y, 0, -1), bottom := IndexBarEnd(shot, 1240, y, 0, 1)
-            if bottom - top >= 80 and bottom - top <= 180 and win := IndexAt(shot, top, bottom) {
-                Esp("window", 700, [["box", win.x, win.y, 1505 * win.k, 900 * win.k, "Animal Index", 0x4DD2FF]])
-                return win
+    ; messages of the game show in the middle, right over this bar, so it also looks beside them
+    for x in [1240, 1720, 1660] {
+        y := 40
+        while y < 700 {
+            if IsIndexBar(At(shot, x, y)) {
+                top := IndexBarEnd(shot, x, y, 0, -1), bottom := IndexBarEnd(shot, x, y, 0, 1)
+                if bottom - top >= 80 and bottom - top <= 180 and win := IndexAt(shot, top, bottom, x) {
+                    Esp("window", 700, [["box", win.x, win.y, 1505 * win.k, 900 * win.k, "Animal Index", 0x4DD2FF]])
+                    return win
+                }
+                y := Max(y, bottom)
             }
-            y := Max(y, bottom)
+            y += 12
         }
-        y += 12
     }
     return 0
 }
 
-IndexAt(shot, top, bottom) {
+IndexAt(shot, top, bottom, from := 1240) {
     ; the orange X is in the way on the right, except along the upper edge
-    left := IndexBarEnd(shot, 1240, bottom - 8, -1, 0), right := IndexBarEnd(shot, 1240, top + 6, 1, 0)
+    left := IndexBarEnd(shot, from = 1240 ? 1240 : 840, bottom - 8, -1, 0), right := IndexBarEnd(shot, from, top + 6, 1, 0)
     if right - left < 900 or right - left > 2100
         return 0
     k := (bottom - top + 1) / 122
@@ -6277,7 +6320,8 @@ IndexScroll(id, win, down, steps) {
     }
     loop steps {
         Click down ? "WheelDown" : "WheelUp"
-        Pause2(25, id)
+        Check(id)
+        Sleep 8
     }
     Pause2(60, id)
 }
@@ -6431,7 +6475,7 @@ ReadMystery(id) {
 UnlockedCount(shot, win) {
     for ink in [WhiteHard, WhiteSoft]
         for size in [2, 1, 3]
-            if RegExMatch(ReadPart(shot, win.x + 360 * win.k, win.y + 846 * win.ky, 390 * win.k, 48 * win.k, size, ink), "(\d{1,4})\s*/\s*(\d{2,4})$", &m) and Integer(m[1]) <= Integer(m[2])
+            if RegExMatch(ReadPart(shot, win.x + 360 * win.k, win.y + 846 * win.ky, 390 * win.k, 48 * win.k, size, ink), "(\d{1,4})\s*/\s*(\d{2,4})$", &m) and Integer(m[1]) <= Integer(m[2]) + 100    ; the game counts some that are not in the total, like 183/175
                 return Integer(m[1])
     return 0
 }
@@ -6611,10 +6655,13 @@ IndexNeeds(names, points, have) {
 IndexTallRow(id, win, &top, place) {
     static bottom := 125    ; where the zone starts when the list is scrolled to its end
     names := IndexNames(place), points := [], drawn := [], top := 0
-    if !IndexGoTo(id, win, place - 1)
+    ; it is the last zone, so straight to the end of the list. More steps than needed do no harm
+    now := IndexTop(id, win), here := ZoneByName(IndexTitle(lastShot, win, now))
+    if !here and !IndexGoTo(id, win, here := place - 1)
         return 0
-    IndexScroll(id, win, true, 12)
-    Pause2(600, id)
+    IndexScroll(id, win, true, Max(1, place - here) * 6 + 8)
+    IndexTop(id, win)
+    Pause2(120, id)
     shot := Look(id)
     loop 4
         points.Push(-0.5)
@@ -6625,7 +6672,7 @@ IndexTallRow(id, win, &top, place) {
     fill := IndexBarFill(shot, win, bottom + 204)
     ; one step back, and check that this really is the zone
     IndexScroll(id, win, false, 1)
-    Pause2(300, id)
+    Pause2(80, id)
     loop 3 {
         top := IndexTop(id, win)
         ; the three rows look alike, so it may have taken the second one for the first
