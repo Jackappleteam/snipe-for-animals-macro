@@ -1754,19 +1754,19 @@ SearchSpawn(id, rare, name) {
 
 LookForSpawn(id, rare) {
     Pause2(SettleTime, id)
-    shot := Look(id)
+    seenAt := A_TickCount, shot := Look(id)
     if ScreenKind(shot) != "scope"
         return InScope(id) ? 0 : -1
     label := FindLabel(shot)
     if !label or label.rank != rare.rank or OtherSpecies(shot, label, rare.animal, rare.end - A_TickCount > 25000)
         return 0
-    s := shot.w / 2560, seenAt := A_TickCount, x := viewX * pxPerCount + label.x / s - 1280, y := viewY * pxPerCount + label.y * 1369 / shot.h - 684 + 50
+    s := shot.w / 2560, x := viewX * pxPerCount + label.x / s - 1280, y := viewY * pxPerCount + label.y * 1369 / shot.h - 684 + 50
     if luckyRanks.Has(rare.rank) and luckyRanks[rare.rank].Value {
         LuckyOn(id)
         ; it walked on in the meantime
-        shot := Look(id), now := FindLabel(shot)
+        seen1 := A_TickCount, shot := Look(id), now := FindLabel(shot)
         if now and now.rank = rare.rank
-            label := now, seenAt := A_TickCount, x := viewX * pxPerCount + label.x / s - 1280, y := viewY * pxPerCount + label.y * 1369 / shot.h - 684 + 50
+            label := now, seenAt := seen1, x := viewX * pxPerCount + label.x / s - 1280, y := viewY * pxPerCount + label.y * 1369 / shot.h - 684 + 50
     }
     ; the careful way of aiming, as there is only one of it
     return AimThing(id, rare.rank, label, seenAt, x, y) ? rare.rank : 0
@@ -2487,10 +2487,15 @@ HuntRounds(id) {
                 else if FillsMystery()
                     indexCheck := true
             }
-            LeaveRange(id)
-            CloseAnimals(id)
             sellNow := sellBox.Value and sinceSell >= ShotCount(sellEdit)
             equipped := false
+            ; nothing else to do first: start walking right away, and look around on the way
+            if sellNow or (equipBox.Value and sinceEquip >= ShotCount(equipEdit)) or (pickIndex.Value and (indexCheck or !indexNeed.Length)) or (FillsMystery() and indexCheck)
+                Pause2(landed ? AfterCatch : 0, id)
+            else if landed and !needReset
+                Send "{" WalkKey " down}"
+            LeaveRange(id)
+            CloseAnimals(id)
             if sellNow or (equipBox.Value and sinceEquip >= ShotCount(equipEdit)) {
                 ; if it fails, try again after the next shot, but not forever
                 landed := false
@@ -2512,8 +2517,11 @@ HuntRounds(id) {
             CloseAnimals(id)
             Say("Walking to the line...")
             ReachLine(id, landed)
+            ; in the scope this key zooms out
+            if landed
+                Send "{" WalkKey " up}"
             landed := false
-            WaitForScope(id, pickMystery.Value or (pickIndex.Value and indexZone and indexNeed.Length))
+            WaitForScope(id, true)
             viewX := 0, viewY := 0
         }
         ; if you start it inside the scope the index is not known yet, so the first shot is a normal one
@@ -2539,7 +2547,7 @@ HuntRounds(id) {
             hunts += 1, sinceEquip += 1, sinceSell += 1
             Say("Shot " (RankNames[rank] ~= "^[AEIU]" ? "an " : "a ") RankNames[rank] ". Total shots: " hunts (seen.Length ? "`nSaw: " ListText(seen) : ""))
             caught := "", indexShots += 1, rareShot := AnnouncedShot(rank)
-            FinishCatch(id)
+            FinishCatch(id, true)
             landed := true
             TellCatch()
             if indexing and !pickMystery.Value
@@ -2554,7 +2562,9 @@ HuntRounds(id) {
 ReadyScope(id) {
     global pxPerCount
     Say("Zooming to max range...")
-    ZoomToMax(id)
+    ; the game zooms in by itself when the scope opens, and that is quicker than starting over
+    if !(!viewX and !viewY and OpenedStraight(id) and CatchZoom(id, 0))
+        ZoomToMax(id)
     FindZone(Look(id))
     if !pxPerCount {
         ; the measuring needs walls and trees, so first get the scope out of the sky
@@ -3811,11 +3821,13 @@ FindSign(shot, everywhere) {
 }
 
 ; After a hit the scope closes at once. If it is still open, the shot missed
+; The flash of the shot can color its black edge for a moment, so it looks twice
 ShotHit(id) {
-    start := A_TickCount
+    start := A_TickCount, closed := 0
     while A_TickCount - start < 1500 {
-        Pause2(80, id)
-        if ScreenKind(Look(id)) != "scope"
+        Pause2(25, id)
+        closed := ScreenKind(Look(id)) != "scope" ? closed + 1 : 0
+        if closed >= 2
             return true
     }
     return false
@@ -3896,7 +3908,7 @@ WaitForScope(id, quick := false) {
     while ScreenKind(Look(id)) != "scope" {
         if A_TickCount - start > 15000
             throw HuntStop("The scope did not open (I see: " ScreenKind(Look(id)) ")")
-        Pause2(100, id)
+        Pause2(30, id)
     }
     if !quick
         Pause2(500, id)
@@ -4023,9 +4035,15 @@ ProfileShift(a, b) {
 ; The first scan: goes from one walking animal to the next, instead of over the whole scope. Returns the
 ; rarity it shot, -1 when the scope closed, "seen" after looking at all of them, or 0 when it did not see enough
 ScanMoving(id, py, least) {
-    ViewTo(0, py, id)
-    Pause2(SettleTime + 30, id)
+    ; straight after the zoom the whole floor is in view already
+    if viewX or viewY {
+        ViewTo(0, py, id)
+        Pause2(SettleTime + 30, id)
+    }
     shot := Look(id)
+    ; sometimes the crosshair is on a good one already
+    if (label := FindLabel(shot)) and label.rank >= least and rank := LookAndShoot(id, least)
+        return rank
     if ScreenKind(shot) != "scope" or !(list := MovingThings(id, &shot)) or list.Length < 4 or list.Length > 16
         return 0
     fx := viewX * pxPerCount - 1280, fy := viewY * pxPerCount - 684, order := ""
@@ -4116,11 +4134,11 @@ LookAndShoot(id, least) {
     if rank := TrySpawn(id)
         return rank
     Pause2(SettleTime, id)
-    shot := Look(id)
+    seenAt := A_TickCount, shot := Look(id)
     if ScreenKind(shot) != "scope" {
         if !InScope(id)
             return -1
-        shot := Look(id)
+        seenAt := A_TickCount, shot := Look(id)
     }
     label := FindLabel(shot)
     if !label or !rankBoxes[label.rank].Value
@@ -4132,7 +4150,7 @@ LookAndShoot(id, least) {
         Recognize(shot, label, animal)
     Say(phase "`nSaw: " ListText(seen))
     if label.rank >= least
-        return Aim(id, label.rank) ? label.rank : 0
+        return Aim(id, label.rank, viewX * pxPerCount + (label.x - shot.w / 2) / s, seenAt) ? label.rank : 0
     return 0
 }
 
@@ -4465,11 +4483,13 @@ LogScan(rank) {
 }
 
 ; Points at the animal and shoots. Animals keep walking, so it measures how fast this one
-; goes and aims at where it will be when the shot goes off.
-Aim(id, rank) {
+; goes and aims at where it will be when the shot goes off. seenX = where it was in the field at seenAt
+Aim(id, rank, seenX, seenAt) {
     global shotColors, aimedAt
     static ClickDelay := 45, StepTime := 130
-    start := A_TickCount, speed := 0, lastAt := 0, lastX := 0, lastY := viewY, tries := 0, missed := 0, windows := 0, closed := 0
+    start := A_TickCount, speed := 0, lastAt := seenAt, lastX := seenX, lastY := viewY, tries := 1, missed := 0, windows := 0, closed := 0
+    ; the word only shows with the crosshair on the animal, so it is at least this wide to each side of its middle
+    onIt := Abs(seenX - viewX * pxPerCount)
     while A_TickCount - start < 2500 {
         at := aimedAt := A_TickCount
         shot := Look(id)
@@ -4478,7 +4498,7 @@ Aim(id, rank) {
             if popupAt != closed and (windows += 1) > 3
                 break
             closed := popupAt
-            lastAt := 0, speed := 0, tries := 0, missed := 0, start := A_TickCount
+            lastAt := 0, speed := 0, tries := 0, missed := 0, onIt := 0, start := A_TickCount
             continue
         }
         if ScreenKind(shot) != "scope"
@@ -4509,9 +4529,9 @@ Aim(id, rank) {
         lastAt := at, lastX := x, lastY := viewY
         ; where it is once the click arrives
         off := dx + speed * (A_TickCount - at + ClickDelay)
-        fine := tries < 5 ? 24 : 40
+        onIt := Max(onIt, Abs(dx)), fine := tries < 5 ? 24 : 40
         EspAim(1280 + off, 684 - below + AimBelow, rank)
-        if tries >= 2 and Abs(off) <= fine and below >= 22 and below <= 110 {
+        if tries >= 2 and ((Abs(off) <= fine and below >= 22 and below <= 110) or Abs(off) <= Min(90, onIt * 0.85)) {
             Check(id)    ; F7 or another window can have come in between
             Click "Down"
             Sleep ClickHold
@@ -4550,9 +4570,10 @@ SaveShot(shot, rank) {
     FileAppend FormatTime(, "yyyy-MM-dd HH:mm:ss") "`t" name "`t" RankNames[rank] "`n", dir "\log.txt"
 }
 
-FinishCatch(id) {
+; fresh = the shot was just now, so the movie is only starting
+FinishCatch(id, fresh := false) {
     global caught
-    start := A_TickCount, movie := false, homeSince := 0, clicked := -9999, asked := 0, lastRead := "", scopes := 0
+    start := A_TickCount, movie := false, homeSince := 0, clicked := -9999, asked := 0, lastRead := "", scopes := 0, skips := 0, skippedAt := 0
     loop {
         shot := Look(id)
         kind := ScreenKind(shot)
@@ -4560,6 +4581,13 @@ FinishCatch(id) {
         scopes := kind = "scope" and !movie and ZoomBar(shot) ? scopes + 1 : 0
         if scopes >= 3 and A_TickCount - start > 3000
             return
+        ; the game takes a click to skip before its text can be read. Only in the first moments, as later on it
+        ; could land at home, and not when a picture of the catch is wanted
+        if fresh and !rareShot and skips < 4 and A_TickCount - start < 900 and A_TickCount - skippedAt > 150 and (kind = "movie" or kind = "home" and !PawButton(shot)) {
+            ClickAt(shot, 860, 150)
+            skips += 1, skippedAt := A_TickCount
+            continue
+        }
         if kind = "movie" {
             movie := true
             if HasContinue(shot) {
@@ -4596,6 +4624,9 @@ FinishCatch(id) {
                 asked := 0, clicked := -9999, lastRead := ""
         }
         if kind = "home" and (movie or A_TickCount - start > 8000) {
+            ; the buttons are back, so you can walk again
+            if movie and PawButton(shot)
+                return
             if !homeSince
                 homeSince := A_TickCount
             if A_TickCount - homeSince > AfterCatch
@@ -4604,7 +4635,7 @@ FinishCatch(id) {
             homeSince := 0
         if A_TickCount - start > 60000
             throw HuntStop("The catch did not finish")
-        Pause2(120, id)
+        Pause2(30, id)
     }
 }
 
@@ -6709,26 +6740,42 @@ ZoomRing() {
     return list
 }
 
+; Did the scope just open, straight and zoomed out? It fades in, so the first look can be too early
+OpenedStraight(id) {
+    loop 5 {
+        shot := Look(id), now := ScopeZoom(shot), sky := ScopeSky(shot)
+        if now > 0.15 or (now >= 0 and sky >= 0.12 and sky <= 0.3)
+            return true
+        Pause2(20, id)
+    }
+    LogRun("Scope did not open straight and zoomed out (zoom " Round(now, 2) ", sky " Round(sky * 100) "%), so going by max range")
+    return false
+}
+
 ; Goes to the zone of the index hunt without zooming to max range first. The scope opens zoomed
 ; out and straight, and then the game zooms in to max range by itself. Pressing S stops that, so
 ; it does that when the zone comes by. Returns false if the scope did not open straight
 GoToIndexZone(id) {
-    global viewX, viewY
+    global viewX, viewY, zoneFloor
     if viewX or viewY {
         ; after a miss: back to where the scope was before looking around
         MoveMouseBy(-viewX, -viewY, id)
         viewX := 0, viewY := 0
         Pause2(120, id)
     } else {
-        shot := Look(id), now := ScopeZoom(shot), sky := ScopeSky(shot)
-        if now < 0 or (now <= 0.15 and (sky < 0.12 or sky > 0.3)) {
-            LogRun("Scope did not open straight and zoomed out (zoom " Round(now, 2) ", sky " Round(sky * 100) "%), so going by max range")
+        if !OpenedStraight(id)
             return false
-        }
         ; the name at the top is not your deepest zone here, so only go by the range number
-        FindZone(shot, false)
+        FindZone(lastShot, false)
         CheckIndexRange()
-        CatchZoom(id, indexZone)
+        ; it went on to the end, and that is where it has to be
+        if CatchZoom(id, indexZone) and pxPerCount {
+            shot := Look(id), name := ReadZoneName(shot)
+            if !name or name = indexZone {
+                zoneFloor := KnownFloor(indexZone) || FarFloors.Get(indexZone, 0) || MeasureFloor(shot, indexZone)
+                return true
+            }
+        }
     }
     if !pxPerCount
         Calibrate(id)
@@ -6740,12 +6787,18 @@ GoToIndexZone(id) {
 ; it a bit before that pushes it back into the zone before, and it has to go forward again
 EndsInZone(target) => target > 1 and target = zone and ZoomSpan() + 2 - target < 0.65
 
-; Waits until the game's own zooming gets to this zone and stops it there
+; Waits until the game's own zooming gets to this zone and stops it there. 0 = to the end.
+; Returns true when it went on to the end
 CatchZoom(id, target) {
-    goal := target = 1 ? 0 : EndsInZone(target) ? 9 : Min(1, (target + 0.15 - 2) / ZoomSpan())
+    goal := !target ? 9 : target = 1 ? 0 : EndsInZone(target) ? 9 : Min(1, (target + 0.15 - 2) / ZoomSpan())
     start := A_TickCount, last := -1, lastAt := 0, moving := false, taps := 0, stillAt := start
     while A_TickCount - start < 4000 {
         now := ScopeZoom(Look(id)), at := A_TickCount
+        ; the bar is full and stands still
+        if goal = 9 and now >= 0.985 and (now >= 0.998 or Abs(now - last) < 0.004) {
+            moving := true
+            break
+        }
         if now >= 0 and last >= 0 and now - last > 0.004 {
             moving := true, stillAt := at
             ; the key takes a moment to work, and it moves on in that time
@@ -6759,6 +6812,7 @@ CatchZoom(id, target) {
         DllCall("Sleep", "uint", 15)
     }
     LogRun("The game's zoom " (!moving ? "did not start" : taps ? "stopped after " taps " x S" : "went on to the end") " (" (A_TickCount - start) " ms)")
+    return goal = 9 and now >= 0.985
 }
 
 ; How many zones the zoom bar covers. It starts at the second zone
@@ -7195,9 +7249,15 @@ MovingThings(id, &shot) {
 VisitMoving(id, turn) {
     py := indexZone = 1 ? 380 : 170, near := viewX > 0 ? 430 : -430
     for vx in [0, 0, near, -near] {
-        ViewTo(vx, py, id)
-        Pause2(SettleTime + 30, id)
+        ; straight after the zoom the whole floor is in view already
+        if !(A_Index = 1 and turn = 1 and indexZone > 1 and !viewX and !viewY) {
+            ViewTo(vx, py, id)
+            Pause2(SettleTime + 30, id)
+        }
         shot := Look(id)
+        ; sometimes the crosshair is on an animal already
+        if !viewX and !viewY and turn = 1 and FindLabel(shot) and rank := LookForIndex(id, turn)
+            return rank
         if ScreenKind(shot) != "scope" {
             if !InScope(id)
                 return -1
@@ -7525,13 +7585,15 @@ AimThing(id, rank, label, seenAt, atX, atY) {
     start := A_TickCount, speed := 0, tries := 0, missed := 0, blind := 0, high := 0, windows := 0, closed := 0
     ; positions in the field, whatever way the scope points. seen = when it was there
     x := atX, y := atY, lastAt := seenAt, track := []
+    ; the word only shows with the crosshair on the animal, so it is at least this wide to each side of its middle
+    onIt := Abs(atX - viewX * pxPerCount)
     while A_TickCount - start < 3500 {
         at := aimedAt := A_TickCount, shot := Look(id)
         if popupAt >= at {
             if popupAt != closed and (windows += 1) > 3
                 break
             closed := popupAt
-            track := [], speed := 0, tries := 0, missed := 0, blind := 0, lastAt := A_TickCount, start := A_TickCount
+            track := [], speed := 0, tries := 0, missed := 0, blind := 0, seenAt := 0, onIt := 0, lastAt := A_TickCount, start := A_TickCount
             continue
         }
         if ScreenKind(shot) != "scope"
@@ -7584,13 +7646,23 @@ AimThing(id, rank, label, seenAt, atX, atY) {
         while track.Length > 2 and at - track[1].at > 550
             track.RemoveAt(1)
         speed := track.Length > 1 ? Max(-0.35, Min(0.35, (nowX - track[1].x) / Max(80, at - track[1].at))) : 0
+        ; the word was seen a moment ago too, so that already tells how fast it goes
+        known := tries = 1 and label and label.rank = rank and seenAt and at - seenAt >= 30 and at - seenAt < 250 and Abs(label.x / s + baseX - atX) < 60
+        if known
+            speed := Max(-0.35, Min(0.35, (label.x / s + baseX - atX) / (at - seenAt)))
         x := nowX, y := nowY, lastAt := at, high := thing ? thing.h : high
         off := x - baseX - 1280 + speed * (A_TickCount - at + ClickDelay), offY := y - baseY - 684
         EspAim(1280 + off, 684 + offY, rank, thing)
+        ; how far the word itself will be from the crosshair
+        sure := false
+        if label and label.rank = rank {
+            onIt := Max(onIt, Abs(label.x / s - 1280))
+            sure := (tries >= 2 or known) and Abs(label.x / s - 1280 + speed * (A_TickCount - at + ClickDelay)) <= Min(90, onIt * 0.85)
+        }
         ; a fast one is hard to get right in the middle, so after a while a bit off is fine too
         wide := A_TickCount - start > 500 ? 0.32 : 0.2
         fineX := thing ? Max(9, Min(30, thing.w * wide)) : 22, fineY := thing ? Max(12, thing.h * 0.25) : 28
-        if tries >= 2 and Abs(off) <= fineX and Abs(offY) <= fineY {
+        if sure or ((tries >= 2 or known) and Abs(off) <= fineX and Abs(offY) <= fineY) {
             ; the label proves that nothing is in the way
             if label {
                 Check(id)
@@ -7768,17 +7840,17 @@ LookForIndex(id, turn, top := "") {
     if spawn
         return TrySpawn(id)
     Pause2(SettleTime, id)
-    shot := Look(id)
+    seenAt := A_TickCount, shot := Look(id)
     if ScreenKind(shot) != "scope" {
         if !InScope(id)
             return -1
-        shot := Look(id)
+        seenAt := A_TickCount, shot := Look(id)
     }
     label := FindLabel(shot)
     if !label or !NeedsRank(label.rank)
         return 0
     rank := label.rank, s := shot.w / 2560
-    seenAt := A_TickCount, atX := viewX * pxPerCount + label.x / s - 1280, atY := viewY * pxPerCount + label.y * 1369 / shot.h - 684 + 50
+    atX := viewX * pxPerCount + label.x / s - 1280, atY := viewY * pxPerCount + label.y * 1369 / shot.h - 684 + 50
     ; the word is right above that animal, and its feet were seen on the floor of this zone
     here := top != "" and Abs(label.y * 1369 / shot.h - 684 + viewY * pxPerCount - top + 14) < 40
     if pickMystery.Value {
@@ -7797,10 +7869,10 @@ LookForIndex(id, turn, top := "") {
         if (pick := IndexPick(animal, turn, floor)) or A_Index = 3
             break
         Pause2(60, id)
-        shot := Look(id), label := FindLabel(shot)
+        seen1 := A_TickCount, shot := Look(id), label := FindLabel(shot)
         if !label or label.rank != rank
             break
-        seenAt := A_TickCount, atX := viewX * pxPerCount + label.x / s - 1280
+        seenAt := seen1, atX := viewX * pxPerCount + label.x / s - 1280
         if here or floor != 1
             floor := StandsOn(shot, label, here)
     }
@@ -7814,11 +7886,11 @@ LookForIndex(id, turn, top := "") {
         if floor or !zoneFloor
             break
         Pause2(60, id)
-        shot := Look(id), now := FindLabel(shot)
+        seen1 := A_TickCount, shot := Look(id), now := FindLabel(shot)
         if !now or now.rank != rank
             break
         label := now, floor := StandsOn(shot, label, here)
-        seenAt := A_TickCount, atX := viewX * pxPerCount + label.x / s - 1280
+        seenAt := seen1, atX := viewX * pxPerCount + label.x / s - 1280
     }
     ; with the floor known now, another one can be the better guess
     if floor != was and !(pick := IndexPick(animal, turn, floor))
