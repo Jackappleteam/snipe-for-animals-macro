@@ -5300,28 +5300,31 @@ Bright(c) {
     return Min(255, r) << 16 | Min(255, g) << 8 | Min(255, b)
 }
 
-; What the macro knows right now: lines of "color|text"
+; What the macro knows right now: lines of "color|text". A line that starts with # is written big
 EspPanelText() {
     static places := Map("scope", "in the scope", "home", "home", "movie", "a movie", "dark", "a dark screen")
-    static shots := 0, shotAt := 0, took := 0
-    if hunts != shots
-        took := hunts = shots + 1 and shotAt ? A_TickCount - shotAt : 0, shots := hunts, shotAt := A_TickCount
+    static run := 0, done := 0, roundAt := 0, took := 0
+    ; a round goes from one shot to the next. For the Presents macro a present counts too
+    now := hunts + (pickPresents.Value ? presents : 0)
+    if run != runId
+        run := runId, done := now, roundAt := startedAt, took := 0
+    else if now != done
+        took := A_TickCount - roundAt, done := now, roundAt := A_TickCount
     lines := ["16777215|" StrUpper(picks[ModeName()].label)]
     add("Sees", pickRange.Value and A_TickCount - rangeSeen < 1500 ? "the shooting range" : places.Get(nowSees, "nothing yet"))
     if !pickRange.Value and (at := !pickHunt.Value and !pickPresents.Value and indexZone ? indexZone : zone)
         add(pickHunt.Value or pickPresents.Value ? "Your zone" : "Hunting in", Zones[at].name)
-    if nowSees = "scope" and !pickRange.Value and A_TickCount - zoomSeen.at < 4000
+    if !pickRange.Value and !(nowSees = "scope" and A_TickCount - zoomSeen.at < 4000)
+        add("Zoom", "-")
+    else if !pickRange.Value
         add("Zoom", zoomSeen.zoom < 0 ? "cannot read it" : Round(zoomSeen.zoom * 100) "%", zoomSeen.zoom < 0 ? 0xFF6B6B : 0xFFFFFF)
     keys := ""
     for key in ["w", "a", "s", "d", "Space"]
         if GetKeyState(key)
             keys .= (keys = "" ? "" : " + ") StrUpper(key)
-    if keys != ""
-        add("Keys", keys)
+    add("Keys", keys = "" ? "-" : keys)
     if pickRange.Value
         add("x2 clicked", clicks)
-    else if took
-        add("Last round", Round(took / 1000, 1) " s")
     ; the animals of this scan, the rarest first, the same ones together
     if nowSees = "scope" and seen.Length {
         shown := 0, lines.Push("11184810|Found in this scan:")
@@ -5337,11 +5340,21 @@ EspPanelText() {
         if shown > 6
             lines.Push("11184810|and " shown - 6 " more")
     }
+    ; the stopwatch is last, so that it stays in its place when the list above it grows. Green while this
+    ; round is faster than the one before
+    if !pickRange.Value {
+        passed := A_TickCount - roundAt
+        lines.Push("11184810|This round")
+        lines.Push("#" (!took ? 0xFFFFFF : passed <= took ? 0x5BEA6B : 0xFFA94D) "|" Clock(passed))
+        add("Last round", took ? Clock(took) : "none yet")
+    }
     text := ""
     for line in lines
         text .= (A_Index = 1 ? "" : "`n") line
     return text
 
+    ; 9.4 s, or 1:05.2 after a minute
+    Clock(ms) => ms < 60000 ? Format("{:.1f} s", ms // 100 / 10) : ms // 60000 ":" Format("{:04.1f}", Mod(ms, 60000) // 100 / 10)
     add(what, value, color := 0xD5D9E0) => lines.Push(color "|" what ": " value)
 }
 
@@ -5396,7 +5409,7 @@ EspItems(w, h) {
 
 DrawEsp() {
     global espGui, espSpot
-    static dc := 0, bmp := 0, font := 0, last := "", was := 0, key := 0x030201
+    static dc := 0, bmp := 0, font := 0, big := 0, last := "", was := 0, key := 0x030201
     Critical
     hwnd := advBox.Value and !viewOff and state = "running" ? WinActive(Roblox) : 0
     if !hwnd {
@@ -5435,11 +5448,11 @@ DrawEsp() {
             DllCall("DeleteObject", "ptr", bmp)
         bmp := new
         ; no smooth edges, as those would mix with the see-through color
-        newFont := DllCall("CreateFont", "int", -Max(14, Round(h * 0.0175)), "int", 0, "int", 0, "int", 0, "int", 700, "uint", 0, "uint", 0, "uint", 0, "uint", 0, "uint", 0, "uint", 0, "uint", 3, "uint", 0, "str", "Segoe UI", "ptr")
+        newFont := MakeFont(Max(14, Round(h * 0.0175))), newBig := MakeFont(Max(24, Round(h * 0.034)))
         DllCall("SelectObject", "ptr", dc, "ptr", newFont)
         if font
-            DllCall("DeleteObject", "ptr", font)
-        font := newFont
+            DllCall("DeleteObject", "ptr", font), DllCall("DeleteObject", "ptr", big)
+        font := newFont, big := newBig
         Clear(0, 0, w, h)
         was := [0, 0, w, h]
     }
@@ -5465,6 +5478,8 @@ DrawEsp() {
     to := DllCall("GetDC", "ptr", espGui.Hwnd, "ptr")
     DllCall("BitBlt", "ptr", to, "int", x0, "int", y0, "int", x1 - x0, "int", y1 - y0, "ptr", dc, "int", x0, "int", y0, "uint", 0xCC0020)
     DllCall("ReleaseDC", "ptr", espGui.Hwnd, "ptr", to)
+
+    MakeFont(size) => DllCall("CreateFont", "int", -size, "int", 0, "int", 0, "int", 0, "int", 700, "uint", 0, "uint", 0, "uint", 0, "uint", 0, "uint", 0, "uint", 0, "uint", 3, "uint", 0, "str", "Segoe UI", "ptr")
 
     Bgr(c) => (c & 255) << 16 | c & 0xFF00 | c >> 16
 
@@ -5519,22 +5534,24 @@ DrawEsp() {
 
     ; m[2] = its left side, m[3] = its bottom
     DrawPanel(m) {
-        lines := StrSplit(m[6], "`n"), size := Buffer(8), wide := Round(h * 0.2), high := 0, pad := Round(h * 0.009)
-        for line in lines {
-            text := SubStr(line, InStr(line, "|") + 1)
-            DllCall("GetTextExtentPoint32", "ptr", dc, "str", text, "int", StrLen(text), "ptr", size)
-            wide := Max(wide, NumGet(size, 0, "int")), high := Max(high, NumGet(size, 4, "int"))
+        lines := [], size := Buffer(8), wide := Round(h * 0.2), high := 0, pad := Round(h * 0.009)
+        loop parse m[6], "`n" {
+            at := InStr(A_LoopField, "|"), head := SubStr(A_LoopField, 1, at - 1), isBig := SubStr(head, 1, 1) = "#"
+            q := { text: SubStr(A_LoopField, at + 1), font: isBig ? big : font, color: Integer(LTrim(head, "#")), y: high }
+            DllCall("SelectObject", "ptr", dc, "ptr", q.font)
+            DllCall("GetTextExtentPoint32", "ptr", dc, "str", q.text, "int", StrLen(q.text), "ptr", size)
+            wide := Max(wide, NumGet(size, 0, "int")), high += NumGet(size, 4, "int"), lines.Push(q)
         }
-        l := m[2], r := l + wide + pad * 2, top := m[3] - high * lines.Length - pad * 2
+        l := m[2], r := l + wide + pad * 2, top := m[3] - high - pad * 2
         rect := Buffer(16), NumPut("int", l, "int", top, "int", r, "int", m[3], rect)
         brush := DllCall("CreateSolidBrush", "uint", 0x1C1817, "ptr")
         DllCall("FillRect", "ptr", dc, "ptr", rect, "ptr", brush), DllCall("DeleteObject", "ptr", brush)
         DllCall("SetBkColor", "ptr", dc, "uint", 0x1C1817)
-        for line in lines {
-            at := InStr(line, "|"), text := SubStr(line, at + 1)
-            DllCall("SetTextColor", "ptr", dc, "uint", Bgr(Integer(SubStr(line, 1, at - 1))))
-            DllCall("TextOut", "ptr", dc, "int", l + pad, "int", top + pad + (A_Index - 1) * high, "str", text, "int", StrLen(text))
+        for q in lines {
+            DllCall("SelectObject", "ptr", dc, "ptr", q.font), DllCall("SetTextColor", "ptr", dc, "uint", Bgr(q.color))
+            DllCall("TextOut", "ptr", dc, "int", l + pad, "int", top + pad + q.y, "str", q.text, "int", StrLen(q.text))
         }
+        DllCall("SelectObject", "ptr", dc, "ptr", font)
         used.Push([l, top, r, m[3]]), Grow(l, top, r, m[3])
     }
 }
