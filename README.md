@@ -14,12 +14,15 @@ A macro that plays the Roblox game **Snipe for Animals** for you. It watches you
 
 **Shooting range** walks into your shooting range and clicks the purple x2 bubbles for you.
 
+**Presents** is for the Christmas event. It goes down and up all the zones until a present shows up, gets it and waits for the next one.
+
 You can also have it:
 
 - equip your best animals every few shots
 - sell everything in your backpack every few shots (it always equips your best ones first)
 - open the game by itself, and rejoin if you get disconnected
 - go for rare spawns: when the game announces one, any macro can stop, hunt it and then go on. You pick which macros and which rarities
+- go for Christmas presents while it hunts: turn it on on the **Event** page and pick which macros may do it
 - use a Lucky Snipe on those, and turn it off again afterwards
 - send its log, rare spawns and a picture of the catch to your Discord, and mention a user or role for each rarity
 - draw boxes around whatever it sees and aims at, which is fun to watch (that's Advanced mode)
