@@ -10,7 +10,7 @@
 ;  Macros only look and click while Roblox is the active window.
 ; ============================================================
 
-Version := "1.4.0"     ; must be the same as the release on GitHub, or the update banner never goes away
+Version := "1.4.1"     ; must be the same as the release on GitHub, or the update banner never goes away
 
 ; Opened from inside the zip, Windows only takes this one file out of it, and nothing works without the others
 if !FileExist(A_ScriptDir "\animals.txt") {
