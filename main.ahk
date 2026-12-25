@@ -6736,9 +6736,13 @@ GoToIndexZone(id) {
     return true
 }
 
+; true when the game's own zooming ends in the front part of this zone. Then it can go on to the end: stopping
+; it a bit before that pushes it back into the zone before, and it has to go forward again
+EndsInZone(target) => target > 1 and target = zone and ZoomSpan() + 2 - target < 0.65
+
 ; Waits until the game's own zooming gets to this zone and stops it there
 CatchZoom(id, target) {
-    goal := target = 1 ? 0 : Min(1, (target + 0.15 - 2) / ZoomSpan())
+    goal := target = 1 ? 0 : EndsInZone(target) ? 9 : Min(1, (target + 0.15 - 2) / ZoomSpan())
     start := A_TickCount, last := -1, lastAt := 0, moving := false, taps := 0, stillAt := start
     while A_TickCount - start < 4000 {
         now := ScopeZoom(Look(id)), at := A_TickCount
@@ -6780,16 +6784,26 @@ ZoomToZone(id, target) {
     if target = 1
         ZoomStep(id, false, 600, false)
     ; off = how much the names say the bar is wrong, in zones
-    span := ZoomSpan(), off := 0, hold := 0, wheel := false, idle := 0, borders := 0, after := -1, sure := false
+    toEnd := EndsInZone(target), span := ZoomSpan(), off := 0, hold := 0, wheel := false, idle := 0, borders := 0, after := -1, sure := false
     loop 45 {
         ; after a step it already looked
         now := after >= 0 ? after : SteadyZoom(id, &name), after := -1
         if now < 0 {
+            ; the bar is covered, but holding W long enough always gets to the end
+            if toEnd {
+                ZoomStep(id, true, name = target ? 400 : 1700, false)
+                zoneFloor := KnownFloor(target) || FarFloors.Get(target, 0) || MeasureFloor(Look(id), target)
+                return true
+            }
             ; the bar is covered, so only the names help
             if name = target or (!name and A_Index > 25)
                 return name = target
             ZoomStep(id, name and name < target, 40, wheel), hold := 0
             continue
+        }
+        if toEnd and now >= 0.985 and (name = target or !name) {
+            zoneFloor := KnownFloor(target) || FarFloors.Get(target, 0) || MeasureFloor(Look(id), target)
+            return true
         }
         spot := now * span + 2 + off
         ; the game shows the next name almost half a zone before you are really in it
@@ -6798,11 +6812,11 @@ ZoomToZone(id, target) {
         else if name and spot >= name + 0.6
             off -= spot - name - 0.55, spot := name + 0.55
         ; the start of the zone is best, further in you are past the first animals
-        goal := target = 1 ? 0 : Max(0, Min(1, (target + 0.15 - 2 - off) / span))
+        goal := target = 1 ? 0 : toEnd ? 1 : Max(0, Min(1, (target + 0.15 - 2 - off) / span))
         ; anywhere in the first part is fine, even just before it as long as only its own floor is in view.
         ; Getting it exact takes a few tries, as even the shortest press moves a bit too far
         sure := name = target or (sure and !name)
-        if target = 1 ? now < 0.006 : (name = target or !name) and (Abs(now - goal) < 0.003 or (spot >= target - (sure ? 0.32 : 0) and spot <= target + (sure ? 0.42 : 0.35))) {
+        if target = 1 ? now < 0.006 : !toEnd and (name = target or !name) and (Abs(now - goal) < 0.003 or (spot >= target - (sure ? 0.32 : 0) and spot <= target + (sure ? 0.42 : 0.35))) {
             shot := Look(id)
             if target = 1 or borders >= 4 or !(BorderBelow(shot) or StillBefore(shot, target, spot)) {
                 zoneFloor := KnownFloor(target) || FarFloors.Get(target, 0) || MeasureFloor(shot, target)
@@ -6822,6 +6836,9 @@ ZoomToZone(id, target) {
             ; as far out as it goes
             if idle >= 2 and goal < now and now < 0.1
                 return true
+            ; it does not get to the end, so stop somewhere in the zone like for the others
+            if idle >= 3
+                toEnd := false
             ; if holding the key does nothing, use the mouse wheel
             if idle >= 3
                 wheel := !wheel, idle := 0, hold := 60
