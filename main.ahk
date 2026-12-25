@@ -6323,7 +6323,8 @@ IndexScroll(id, win, down, steps) {
         Check(id)
         Sleep 8
     }
-    Pause2(60, id)
+    ; the list only starts to move a moment later. After one step it could look like it stands still already
+    Pause2(steps <= 3 ? 130 : 60, id)
 }
 
 ; Where a zone starts in the list, from 160 up to 650, once the list stands still
@@ -6415,8 +6416,16 @@ ReadMystery(id) {
         throw HuntStop("Could not open the animal index")
     ; the same number as last time means nothing new, so there is no need to look at the cards.
     ; Now and then it does, in case the number was misread
-    now := UnlockedCount(lastShot, win)
-    if now and now = unlocked and indexShots < 10 {
+    loop 6 {
+        ; it cannot be read while the window still opens
+        if now := UnlockedCount(lastShot, win)
+            break
+        Pause2(50, id), Look(id)
+    }
+    ; it also remembers the number of the last time it ran
+    if !unlocked and indexZone
+        unlocked := Integer(IniRead(SettingsFile, "Mystery", "Seen", 0) || 0)
+    if now and now = unlocked and indexZone and indexShots < 10 {
         LogRun("Mystery index: nothing new, still " now)
         CloseIndex(id)
         indexCheck := false
@@ -6430,10 +6439,23 @@ ReadMystery(id) {
         if A_Index = 4
             throw HuntStop("Could not open the Mystery tab of the index")
         ClickAt(lastShot, win.x + 552 * win.k, win.y + 200 * win.ky)
-        Pause2(600, id)
+        start := A_TickCount
+        loop
+            Pause2(60, id)
+        until OnMysteryTab(Look(id), win) or A_TickCount - start > 600
+        Pause2(100, id)
+    }
+    ; it bounces a bit while it opens, so measure it again now that it stands still
+    win := FindIndex(Look(id)) || win
+    ; the reward can only be put on once you have them all
+    if MysteryClaimed(lastShot, win) {
+        LogRun("Mystery index: the reward is claimed already")
+        CloseIndex(id)
+        mysteryInfo.Text := "Finished"
+        throw HuntEnd("Your mystery index is finished")
     }
     IndexScroll(id, win, false, 14)
-    Pause2(300, id)
+    Pause2(120, id)
     ; top = where the first row is. It is above the window once scrolled down
     row := MysteryTop(id, win), top := row > 160 ? row : row + 204, goal := 1, still := 0, target := 0
     loop 30 {
@@ -6442,6 +6464,14 @@ ReadMystery(id) {
             if y < 258 or y > 668
                 break
             if MysteryMissing(id, win, 289 + Mod(goal - 1, 4) * 193, y, Zones[goal].name) {
+                ; if the list still moved, it looked at the wrong place. Then once more from where it is now
+                now := MysteryTop(id, win), moved := Mod(row - now + 408, 204)
+                if moved > 196
+                    moved -= 204
+                if Abs(moved) > 4 {
+                    top -= moved, row := now
+                    continue
+                }
                 target := goal
                 break 2
             }
@@ -6467,6 +6497,7 @@ ReadMystery(id) {
     CloseIndex(id)
     indexZone := target, indexCheck := false, indexShots := 0
     IniWrite Zones[target].name, SettingsFile, "Mystery", "Filling"
+    IniWrite unlocked, SettingsFile, "Mystery", "Seen"
     mysteryInfo.Text := "Missing the one of " Zones[target].name "`nNumber " target " of " Zones.Length
     Say("Mystery index: still missing the one of " Zones[target].name)
 }
@@ -6492,6 +6523,17 @@ OnMysteryTab(shot, win) {
 }
 
 ; Where a row of mystery cards starts, 0 up to 203, or that plus 204s, once the list stands still
+; Is the reward of the mystery index claimed? Its button then says EQUIP or EQUIPPED. The name of the reward has to
+; be there too, as right after a change of tab the button can still be the one of the other tab
+MysteryClaimed(shot, win) {
+    for size in [2, 1, 3] {
+        text := RegExReplace(StrUpper(ReadPart(shot, win.x + 1240 * win.k, win.y + 555 * win.ky, 230 * win.k, 70 * win.k, size, WhiteHard)), "[^A-Z]")
+        if InStr(text, "MYSTI") or WordDistance(text, "MYSTICTRAIL") <= 3
+            return RewardButton(shot, win) = "equip"
+    }
+    return false
+}
+
 MysteryTop(id, win) {
     start := A_TickCount, last := -999
     loop {
