@@ -3179,7 +3179,7 @@ DarkShare(shot, spots, limit) {
 ; The zoom bar on the left is red all the way up at max range
 AtMaxRange(shot) {
     for y in [530, 545, 560, 575, 600] {
-        c := At(shot, 126, y)
+        c := BarPixel(shot, 126, y)
         if ((c >> 16) & 255) < 200 or ((c >> 8) & 255) > 140 or (c & 255) > 120
             return false
     }
@@ -6865,7 +6865,7 @@ DarkInk(c) => Brightest(c) < 90 ? 0 : 255
 ZoomBar(shot) {
     y := 420
     while y < 900 {
-        if RedBar(At(shot, 126, y))
+        if RedBar(BarPixel(shot, 126, y))
             return true
         y += 2
     }
@@ -6873,19 +6873,101 @@ ZoomBar(shot) {
 }
 RedBar(c) => ((c >> 16) & 255) > 170 and ((c >> 8) & 255) < 140 and (c & 255) < 120
 
+; Where the zoom bar is. It is as big as the window is high and stays at the left side, so on screens that are less wide
+; than 16:9, like many laptops, it is not at the same part of the width. The S key below it shows where it is.
+; x and y = the middle of that key, k = pixels for each pixel of a 1369 high window
+BarPlace(shot) {
+    static found := Map(), tried := 0
+    size := shot.w "x" shot.h
+    if found.Has(size)
+        return found[size]
+    if A_TickCount - tried > 1000 and ScreenKind(shot) = "scope" {
+        if key := FindSKey(shot) {
+            k := shot.h / 1369
+            ; a size that is nearly right is the same size, measured a bit off
+            if Abs(key.size / 87 / k - 1) > 0.05
+                k := key.size / 87
+            LogRun("Zoom bar found at " Round(key.x) ", " Round(key.y) " in a window of " size ", size " Round(k * 1369 / shot.h, 2))
+            return found[size] := { x: key.x - 0.4 * k, y: key.y, k: k }
+        }
+        tried := A_TickCount
+    }
+    return { x: 122.7 * shot.w / 2560, y: 999.5 * shot.h / 1369, k: shot.h / 1369 }
+}
+
+; A pixel of the zoom bar, measured in a 2560 x 1369 window
+BarPixel(shot, x, y) {
+    bar := BarPlace(shot)
+    return Pixel(shot.bits, shot.w, shot.h, bar.x + (x - 122.7) * bar.k, bar.y + (y - 999.5) * bar.k)
+}
+; The S key below the zoom bar: a white square with a letter in it, on black. Yellow while it is held.
+; Returns its middle and size in pixels of the window, or 0
+FindSKey(shot) {
+    w := shot.w, h := shot.h, y := Round(h * 0.5)
+    while y < h * 0.93 {
+        x := 3, from := -1
+        while x < w * 0.2 {
+            on := IsKeyColor(Pixel(shot.bits, w, h, x, y))
+            if on and from < 0
+                from := x
+            else if !on and from >= 0 {
+                size := x - from
+                if size > h * 0.03 and size < h * 0.09 and key := KeyAt(shot, from, x - 1, y)
+                    return key
+                from := -1
+            }
+            x += 1
+        }
+        y += 3
+    }
+    return 0
+}
+
+KeyAt(shot, l, r, y) {
+    w := shot.w, h := shot.h, size := r - l + 1, col := l + Round(size * 0.1)
+    if Brightest(Pixel(shot.bits, w, h, Max(0, l - 4), y)) > 70 or Brightest(Pixel(shot.bits, w, h, r + 4, y)) > 70
+        return 0
+    top := y, low := y
+    while top > 0 and y - top < size * 1.3 and IsKeyColor(Pixel(shot.bits, w, h, col, top - 1))
+        top -= 1
+    while low < h - 1 and low - y < size * 1.3 and IsKeyColor(Pixel(shot.bits, w, h, col, low + 1))
+        low += 1
+    ; the corners are round, so this side is a bit shorter
+    long := low - top + 1
+    if long < size * 0.72 or long > size * 1.12
+        return 0
+    ; as wide as it is in its middle
+    mid := (top + low) // 2, a := l, b := r
+    while a > 0 and IsKeyColor(Pixel(shot.bits, w, h, a - 1, mid))
+        a -= 1
+    while b < w - 1 and IsKeyColor(Pixel(shot.bits, w, h, b + 1, mid))
+        b += 1
+    dark := 0, all := 0
+    loop 9 {
+        py := top + long * A_Index / 10
+        loop 9
+            dark += Brightest(Pixel(shot.bits, w, h, a + (b - a) * A_Index / 10, py)) < 90, all += 1
+    }
+    if dark < all * 0.08 or dark > all * 0.5
+        return 0
+    return { x: (a + b) / 2, y: (top + low) / 2, size: b - a + 1 }
+}
+
+IsKeyColor(c) => ((c >> 16) & 255) > 215 and ((c >> 8) & 255) > 195 and ((c & 255) > 215 or (c & 255) < 130)
+
 ; How far the scope is zoomed: 0 = all the way out, 1 = max range, -1 = cannot see the knob
 ; It looks for the whole red ring. The chat can write right over it, and then a single line of pixels
 ; finds the bar below the knob, which looks like a zoom that is a few zones off
 ScopeZoom(shot) {
     static ring := ZoomRing()
-    k := shot.h / 1369, cx := 122.7 * shot.w / 2560
+    bar := BarPlace(shot), k := bar.k
     ; the open chat makes it darker
     for look in [[60, 150, 8], [28, 60, 10]] {
         most := 0, sum := 0, n := 0, y := KnobHigh + 22
         while y < KnobLow + 78 {
             hits := 0
             for p in ring {
-                c := Pixel(shot.bits, shot.w, shot.h, cx + p[1] * k, (y + p[2]) * k), red := (c >> 16) & 255
+                c := Pixel(shot.bits, shot.w, shot.h, bar.x + p[1] * k, bar.y + (y + p[2] - 999.5) * k), red := (c >> 16) & 255
                 hits += red > look[2] and red - Max((c >> 8) & 255, c & 255) >= look[1]
             }
             if hits > most
@@ -8189,7 +8271,7 @@ PresentMark(shot) {
     while y < 940 {
         pink := 0, gold := 0, x := 168
         while x < 252 {
-            c := At(shot, x, y), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+            c := BarPixel(shot, x, y), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
             if r > 170 and g < 90 and b > 90 and r - g > 110
                 pink += 1
             else if r > 190 and g > 150 and b < 110
@@ -8222,14 +8304,15 @@ PresentMark(shot) {
 ; It blinks: its red and yellow get paler every second
 IsWrap(c) {
     r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
-    return r > 150 and r - g > 95 and r - b > 68 and g < 140 and g - b < 25
+    return r > 135 and r - g > 85 and r - b > 68 and g < 140 and g - b < 30
 }
-IsRibbon(c) => ((c >> 16) & 255) > 195 and ((c >> 8) & 255) > 150 and (c & 255) < 165 and ((c >> 8) & 255) - (c & 255) > 60
+IsRibbon(c) => ((c >> 16) & 255) > 180 and ((c >> 8) & 255) > 145 and (c & 255) < 165 and ((c >> 8) & 255) - (c & 255) > 60
 
 ; The present in the scope: a red box with a yellow ribbon down its middle. Returns its middle and size, or 0
 FindPresent(shot) {
     static step := 8, cols := 121, lines := 121    ; the square around the scope: 800 to 1760, 204 to 1164
-    red := Buffer(cols * lines, 0), best := 0
+    ; the scope is as big as the window is high, also on a screen that is less wide
+    red := Buffer(cols * lines, 0), best := 0, k0 := shot.h / 1369, wide := k0 * 2560 / shot.w
     loop lines {
         j := A_Index - 1, y := 204 + j * step
         loop cols {
@@ -8237,7 +8320,7 @@ FindPresent(shot) {
             if (x - 1280) ** 2 + (y - 684) ** 2 > 455 ** 2
                 continue
             ; just beside the lines of the crosshair, as they would cut it in two
-            c := At(shot, x = 1280 ? 1289 : x, y = 684 ? 693 : y)
+            c := Pixel(shot.bits, shot.w, shot.h, shot.w / 2 + ((x = 1280 ? 1289 : x) - 1280) * k0, (y = 684 ? 693 : y) * k0)
             if IsWrap(c)
                 NumPut("uchar", 1, red, j * cols + A_Index - 1)
             else if IsRibbon(c)
@@ -8289,7 +8372,7 @@ FindPresent(shot) {
         if good < h * 0.5 or good < 3
             continue
         if !best or n > best.n
-            best := { x: 800 + (l + r) / 2 * step, y: 204 + (t + d) / 2 * step, w: w * step, h: h * step, n: n }
+            best := { x: 1280 + (800 + (l + r) / 2 * step - 1280) * wide, y: 204 + (t + d) / 2 * step, w: w * step * wide, h: h * step, n: n }
     }
     return best
 }
@@ -8440,7 +8523,7 @@ AimPresent(id) {
         Sleep ClickHold
         Click "Up"
         EspShot()
-        LogRun("Fired at the present, " Round(dx) ", " Round(dy) " pixels off, " p.w " wide, zoom " Round(ScopeZoom(shot), 3))
+        LogRun("Fired at the present, " Round(dx) ", " Round(dy) " pixels off, " Round(p.w) " wide, zoom " Round(ScopeZoom(shot), 3))
         return true
     }
     return false
@@ -8481,8 +8564,10 @@ ZoomToMark(id, goal) {
     goal := Max(0, Min(1, goal)), idle := 0, wheel := false
     now := SteadyBar(id)
     loop 16 {
-        if now < 0
+        if now < 0 {
+            LogRun("Cannot read the zoom bar in a window of " lastShot.w " x " lastShot.h)
             return false
+        }
         gap := goal - now
         if Abs(gap) < 0.009 or (goal >= 0.99 and now >= 0.985)
             return true
