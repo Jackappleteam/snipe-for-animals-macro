@@ -87,6 +87,8 @@ logText := 0
 logSpot := ""
 espGui := 0            ; the see-through window that Advanced mode draws on
 espSpot := ""
+rangeSeen := 0         ; when it was last in the shooting range, for Advanced mode
+zoomSeen := { at: 0, zoom: -1 }    ; the zoom as last read, for Advanced mode
 espList := Map()       ; what it draws, by kind
 nowSees := ""          ; which screen the macro thinks it is on
 phase := ""            ; what the hunt is doing now
@@ -275,7 +277,7 @@ logBox := MenuPart("switch", "settings", 220, 113, 530, 42, "Show the log on Rob
 logBox.Value := IniRead(SettingsFile, "Log", "Show", 1)
 recBox := MenuPart("switch", "settings", 220, 155, 530, 42, "Record while it runs", { note: "Saves pictures of the last " RecordRuns " runs, to find out what went wrong", click: Flip })
 recBox.Value := IniRead(SettingsFile, "Record", "Video", 0)
-advBox := MenuPart("switch", "settings", 220, 197, 530, 42, "Advanced mode", { note: "Boxes on Roblox around what the macro sees, aims at and clicks. F6 hides them", click: Flip })
+advBox := MenuPart("switch", "settings", 220, 197, 530, 42, "Advanced mode", { note: "Shows on Roblox what the macro sees, finds and aims at. F6 hides it", click: Flip })
 advBox.Value := IniRead(SettingsFile, "Advanced", "On", 0)
 respawnBox := MenuPart("switch", "settings", 220, 239, 530, 42, "Respawn after a shot", { note: "Resets your character during the catch, so it is back at the line sooner", click: Flip })
 respawnBox.Value := IniRead(SettingsFile, "Hunt", "Respawn", 1)
@@ -2159,7 +2161,7 @@ SpawnFromRange(id) {
 ; ---------- SHOOTING RANGE ----------
 ; Clicks every purple x2 bubble, and walks into your shooting range whenever you are not in it
 RangeRounds(id) {
-    global clicks
+    global clicks, rangeSeen
     ; at the start it goes after half a second, so one bad look is not enough
     outSince := A_TickCount - 2500
     inSince := 0, before := 0, short := 0    ; when it got in, the clicks then, and short stays in a row
@@ -2188,7 +2190,7 @@ RangeRounds(id) {
                 Pause2(100, id)
             continue
         }
-        outSince := 0
+        outSince := 0, rangeSeen := A_TickCount
         if !inSince
             inSince := A_TickCount, before := clicks
         bubble := FindBubble(shot.bits, shot.w, shot.h, shot.w / 2560)
@@ -4200,6 +4202,7 @@ FindAndShoot(id) {
             phase := "Going for the " RankNames[animal.rank] (Guess(animal) ? " " Guess(animal).name : "")
             Say(phase "`nSaw: " ListText(seen))
             ax := animal.x, ay := animal.y
+            Esp("goal", 1500, [["ring", 1280 + (ax - viewX) * pxPerCount, 684 + (ay - viewY) * pxPerCount, 60, 0, "Last seen here", Bright(RankColors[animal.rank][1])]], true)
             for off in [0, 90, -90, 180, -180, 270, -270] {
                 MoveMouseBy(ax + Round(off / pxPerCount) - viewX, ay - viewY, id)
                 if rank := LookAndShoot(id, Min(animal.rank, Least(sweep)))
@@ -4823,7 +4826,7 @@ FindLabel(shot) {
             best := { rank: rank, x: x0 + (line.x0 + line.x1) / 2, y: y0 + (line.y0 + line.y1) / 2, text: text, w: line.x1 - line.x0, h: line.y1 - line.y0 }
     }
     if best
-        Esp("label", 500, [["box", (best.x - best.w / 2) / s - 7, (best.y - best.h / 2) * 1369 / shot.h - 7, best.w / s + 14, best.h * 1369 / shot.h + 14, "", RankColors[best.rank][1]]], true)
+        Esp("label", 350, [["box", (best.x - best.w / 2) / s - 7, (best.y - best.h / 2) * 1369 / shot.h - 7, best.w / s + 14, best.h * 1369 / shot.h + 14, "", RankColors[best.rank][1]]], true)
     return best
 }
 
@@ -5252,7 +5255,7 @@ Esp(kind, ms, list, inField := false) {
 
 EspClick(x, y) => Esp("click", 900, [["ring", x, y, 34, 0, "Click", 0xFF4D4D], ["ring", x, y, 6, 0, "", 0xFF4D4D]])
 
-EspShot() => Esp("click", 900, [["ring", 1280, 684, 46, 0, "Shot", 0xFF4D4D]])
+EspShot() => Esp("shot", 900, [["ring", 1280, 684, 46, 0, "Shot", 0xFF4D4D]])
 
 Sees(kind) {
     global nowSees, espList
@@ -5280,14 +5283,72 @@ EspAnimal(shot, label, animal) {
     for n, p in animal.votes
         if p > top
             top := p, name := n
-    s := shot.w / 2560
-    Esp("animal", 500, [["animal", label.x / s - 75, label.y / s + 16, 150, 130, RankNames[animal.rank] ": " (name = "" ? "?" : name " " Round(Min(1, top / animal.looks) * 100) "%"), RankColors[animal.rank][1]]], true)
+    if !advBox.Value or state != "running"
+        return
+    ; around the animal itself when it can be told apart from the floor
+    x := label.x * 2560 / shot.w, y := label.y * 1369 / shot.h, box := [x - 75, y + 16, 150, 130]
+    if (q := NearThing(shot, x, y + 70, 130, 0, label)) and q.w < 520 and q.h < 480
+        box := [q.x - q.w / 2, q.y - q.h / 2, q.w, q.h]
+    Esp("animal", 350, [["animal", box[1], box[2], box[3], box[4], RankNames[animal.rank] ": " (name = "" ? "?" : name " " Round(Min(1, top / animal.looks) * 100) "%"), Bright(RankColors[animal.rank][1])]], true)
+}
+
+; Dark colors are hard to read on top of the game
+Bright(c) {
+    r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+    while r * 0.3 + g * 0.59 + b * 0.11 < 165
+        r += (255 - r) // 6 + 1, g += (255 - g) // 6 + 1, b += (255 - b) // 6 + 1
+    return Min(255, r) << 16 | Min(255, g) << 8 | Min(255, b)
+}
+
+; What the macro knows right now: lines of "color|text"
+EspPanelText() {
+    static places := Map("scope", "in the scope", "home", "home", "movie", "a movie", "dark", "a dark screen")
+    static shots := 0, shotAt := 0, took := 0
+    if hunts != shots
+        took := hunts = shots + 1 and shotAt ? A_TickCount - shotAt : 0, shots := hunts, shotAt := A_TickCount
+    lines := ["16777215|" StrUpper(picks[ModeName()].label)]
+    add("Sees", pickRange.Value and A_TickCount - rangeSeen < 1500 ? "the shooting range" : places.Get(nowSees, "nothing yet"))
+    if !pickRange.Value and (at := !pickHunt.Value and !pickPresents.Value and indexZone ? indexZone : zone)
+        add(pickHunt.Value or pickPresents.Value ? "Your zone" : "Hunting in", Zones[at].name)
+    if nowSees = "scope" and !pickRange.Value and A_TickCount - zoomSeen.at < 4000
+        add("Zoom", zoomSeen.zoom < 0 ? "cannot read it" : Round(zoomSeen.zoom * 100) "%", zoomSeen.zoom < 0 ? 0xFF6B6B : 0xFFFFFF)
+    keys := ""
+    for key in ["w", "a", "s", "d", "Space"]
+        if GetKeyState(key)
+            keys .= (keys = "" ? "" : " + ") StrUpper(key)
+    if keys != ""
+        add("Keys", keys)
+    if pickRange.Value
+        add("x2 clicked", clicks)
+    else if took
+        add("Last round", Round(took / 1000, 1) " s")
+    ; the animals of this scan, the rarest first, the same ones together
+    if nowSees = "scope" and seen.Length {
+        shown := 0, lines.Push("11184810|Found in this scan:")
+        loop RankNames.Length {
+            rank := RankNames.Length + 1 - A_Index, names := Map()
+            for a in seen
+                if a.rank = rank
+                    name := (known := Guess(a)) ? known.name : "?", names[name] := names.Get(name, 0) + 1
+            for name, n in names
+                if (shown += 1) <= 6
+                    lines.Push(Bright(RankColors[rank][1]) "|" (n > 1 ? n "x " : "") RankNames[rank] ": " (name = "?" ? "not sure which" : name))
+        }
+        if shown > 6
+            lines.Push("11184810|and " shown - 6 " more")
+    }
+    text := ""
+    for line in lines
+        text .= (A_Index = 1 ? "" : "`n") line
+    return text
+
+    add(what, value, color := 0xD5D9E0) => lines.Push(color "|" what ": " value)
 }
 
 EspAim(x, y, rank, thing := 0) {
     list := [["ring", x, y, 16, 0, "Aiming here", 0xFF4D4D], ["line", 1280, 684, x, y, "", 0xFF4D4D]]
     if thing
-        list.Push(["box", thing.x - thing.w / 2, thing.top, thing.w, thing.h, "", RankColors[rank][1]])
+        list.Push(["box", thing.x - thing.w / 2, thing.top, thing.w, thing.h, "", Bright(RankColors[rank][1])])
     Esp("aim", 400, list, true)
 }
 
@@ -5301,30 +5362,18 @@ EspItems(w, h) {
         }
         mx := group.inField ? (group.vx - viewX) * pxPerCount : 0, my := group.inField ? (group.vy - viewY) * pxPerCount : 0
         for m in group.list
-            Add(m, mx, my)
+            Add(m, mx, my, group.inField)
     }
     for kind in old
         espList.Delete(kind)
-    ; animals it saw a moment ago and still remembers
-    if nowSees = "scope" and pxPerCount
-        for a in seen
-            if now - a.at > 500 and now - a.at < 5000
-                Add(["box", 1205, 620, 150, 130, "Saw " RankNames[a.rank] (Guess(a) ? ": " Guess(a).name : ""), RankColors[a.rank][1]], (a.x - viewX) * pxPerCount, (a.y - viewY) * pxPerCount)
-    if pickRange.Value
+    if pickRange.Value and A_TickCount - rangeSeen < 1500
         for z in NoClickZones
             Add(["box", z[1] * 2560, z[2] * 1369, (z[3] - z[1]) * 2560, (z[4] - z[2]) * 1369, "Never clicks here", 0xFF4D4D], 0, 0)
-    keys := ""
-    for key in ["w", "a", "s", "d", "Space"]
-        if GetKeyState(key)
-            keys .= (keys = "" ? "" : " + ") StrUpper(key)
-    static places := Map("scope", "in the scope", "home", "home", "movie", "catch movie", "dark", "dark screen")
-    text := pickRange.Value ? "Looking for x2" : "Sees: " places.Get(nowSees, "nothing yet")
-    if nowSees = "scope" and !pickRange.Value and (at := !pickHunt.Value and indexZone ? indexZone : zone)
-        text .= "  |  " Zones[at].name
-    items.Push(["text", w // 2, Round(8 * ky), 0, 0, text (keys = "" ? "" : "  |  Keys: " keys), 0xFFFFFF])
+    ; between the zoom bar and the scope, above your money
+    items.Push(["panel", Round(0.14 * h), Round(0.845 * h), 0, 0, EspPanelText(), 0xFFFFFF])
     return items
 
-    Add(m, mx, my) {
+    Add(m, mx, my, inField := false) {
         x := Round((m[2] + mx) * kx), y := Round((m[3] + my) * ky)
         if m[1] = "ring"
             a := Round(m[4] * kx), b := 0
@@ -5332,6 +5381,12 @@ EspItems(w, h) {
             a := Round((m[4] + mx) * kx), b := Round((m[5] + my) * ky)
         else
             a := Round(m[4] * kx), b := Round(m[5] * ky)
+        ; outside the round view of the scope there is nothing to see
+        if inField and nowSees = "scope" {
+            cx := m[1] = "line" ? a : m[1] = "ring" ? x : x + a / 2, cy := m[1] = "line" ? b : m[1] = "ring" ? y : y + b / 2
+            if (cx - w / 2) ** 2 + (cy - h / 2) ** 2 > (0.45 * h) ** 2
+                return
+        }
         ; moved out of the window
         if m[1] != "line" and (x > w or y > h or x + a < 0 or y + Max(a, b) < 0)
             return
@@ -5380,7 +5435,7 @@ DrawEsp() {
             DllCall("DeleteObject", "ptr", bmp)
         bmp := new
         ; no smooth edges, as those would mix with the see-through color
-        newFont := DllCall("CreateFont", "int", -Max(12, Round(h * 0.0135)), "int", 0, "int", 0, "int", 0, "int", 700, "uint", 0, "uint", 0, "uint", 0, "uint", 0, "uint", 0, "uint", 0, "uint", 3, "uint", 0, "str", "Segoe UI", "ptr")
+        newFont := DllCall("CreateFont", "int", -Max(14, Round(h * 0.0175)), "int", 0, "int", 0, "int", 0, "int", 700, "uint", 0, "uint", 0, "uint", 0, "uint", 0, "uint", 0, "uint", 0, "uint", 3, "uint", 0, "str", "Segoe UI", "ptr")
         DllCall("SelectObject", "ptr", dc, "ptr", newFont)
         if font
             DllCall("DeleteObject", "ptr", font)
@@ -5397,7 +5452,7 @@ DrawEsp() {
     last := all
     if was
         Clear(was*)
-    area := [w, h, 0, 0], thick := Max(2, Round(h / 450))
+    area := [w, h, 0, 0], thick := Max(2, Round(h / 340)), used := []
     DllCall("SelectObject", "ptr", dc, "ptr", DllCall("GetStockObject", "int", 5, "ptr"))    ; boxes are not filled
     for m in items
         DrawItem(m)
@@ -5425,8 +5480,11 @@ DrawEsp() {
 
     DrawItem(m) {
         px := m[2], py := m[3], a := m[4], b := m[5], tx := px, ty := py
-        if m[1] != "text" {
-            pen := DllCall("CreatePen", "int", 0, "int", thick, "uint", Bgr(m[7]), "ptr"), before := DllCall("SelectObject", "ptr", dc, "ptr", pen, "ptr")
+        if m[1] = "panel"
+            return DrawPanel(m)
+        ; first a dark edge, so that it shows on every background
+        loop 2 {
+            pen := DllCall("CreatePen", "int", 0, "int", A_Index = 1 ? thick + 2 : thick, "uint", A_Index = 1 ? 0x101010 : Bgr(m[7]), "ptr"), before := DllCall("SelectObject", "ptr", dc, "ptr", pen, "ptr")
             if m[1] = "box" or m[1] = "animal" {
                 DllCall("Rectangle", "ptr", dc, "int", px, "int", py, "int", px + a, "int", py + b)
                 Grow(px - thick, py - thick, px + a + thick, py + b + thick)
@@ -5444,16 +5502,40 @@ DrawEsp() {
         text := " " m[6] " ", size := Buffer(8)
         DllCall("GetTextExtentPoint32", "ptr", dc, "str", text, "int", StrLen(text), "ptr", size)
         tw := NumGet(size, 0, "int"), th := NumGet(size, 4, "int")
-        if m[1] = "text"
-            tx -= tw // 2
-        else if m[1] = "animal"    ; under it, as the label of the game is above it
+        if m[1] = "animal"    ; under it, as the label of the game is above it
             ty += b + thick
         else
             ty -= th + thick
         tx := Max(0, Min(w - tw, tx)), ty := Max(0, Min(h - th, ty))
+        ; not on top of another text
+        for u in used
+            if tx < u[3] and tx + tw > u[1] and ty < u[4] and ty + th > u[2]
+                ty := Min(h - th, u[4] + 1)
+        used.Push([tx, ty, tx + tw, ty + th])
         DllCall("SetBkColor", "ptr", dc, "uint", 0x1C1817), DllCall("SetTextColor", "ptr", dc, "uint", Bgr(m[7]))
         DllCall("TextOut", "ptr", dc, "int", tx, "int", ty, "str", text, "int", StrLen(text))
         Grow(tx, ty, tx + tw, ty + th)
+    }
+
+    ; m[2] = its left side, m[3] = its bottom
+    DrawPanel(m) {
+        lines := StrSplit(m[6], "`n"), size := Buffer(8), wide := Round(h * 0.2), high := 0, pad := Round(h * 0.009)
+        for line in lines {
+            text := SubStr(line, InStr(line, "|") + 1)
+            DllCall("GetTextExtentPoint32", "ptr", dc, "str", text, "int", StrLen(text), "ptr", size)
+            wide := Max(wide, NumGet(size, 0, "int")), high := Max(high, NumGet(size, 4, "int"))
+        }
+        l := m[2], r := l + wide + pad * 2, top := m[3] - high * lines.Length - pad * 2
+        rect := Buffer(16), NumPut("int", l, "int", top, "int", r, "int", m[3], rect)
+        brush := DllCall("CreateSolidBrush", "uint", 0x1C1817, "ptr")
+        DllCall("FillRect", "ptr", dc, "ptr", rect, "ptr", brush), DllCall("DeleteObject", "ptr", brush)
+        DllCall("SetBkColor", "ptr", dc, "uint", 0x1C1817)
+        for line in lines {
+            at := InStr(line, "|"), text := SubStr(line, at + 1)
+            DllCall("SetTextColor", "ptr", dc, "uint", Bgr(Integer(SubStr(line, 1, at - 1))))
+            DllCall("TextOut", "ptr", dc, "int", l + pad, "int", top + pad + (A_Index - 1) * high, "str", text, "int", StrLen(text))
+        }
+        used.Push([l, top, r, m[3]]), Grow(l, top, r, m[3])
     }
 }
 
@@ -7048,9 +7130,12 @@ ScopeZoom(shot) {
                 sum += y, n += 1
             y += 1
         }
-        if most >= look[3]
-            return Max(0, Min(1, (KnobLow - sum / n + 37) / (KnobLow - KnobHigh)))
+        if most >= look[3] {
+            zoomSeen.at := A_TickCount
+            return zoomSeen.zoom := Max(0, Min(1, (KnobLow - sum / n + 37) / (KnobLow - KnobHigh)))
+        }
     }
+    zoomSeen.at := A_TickCount, zoomSeen.zoom := -1
     return -1
 }
 
@@ -8370,6 +8455,8 @@ PresentMark(shot) {
             continue
         k := rows[i][1] + rows[i][2], sum += k * i, n += k
     }
+    bar := BarPlace(shot), kx := bar.k * 2560 / shot.w, ky := bar.k * 1369 / shot.h
+    Esp("mark", 900, [["box", bar.x * 2560 / shot.w + 40 * kx, bar.y * 1369 / shot.h + (396 + 4 * sum / n - 32 - 999.5) * ky, 74 * kx, 64 * ky, "Present", 0x47E557]])
     return Max(0, Min(1, (KnobLow + 37 - (396 + 4 * sum / n)) / (KnobLow - KnobHigh)))
 }
 
@@ -8446,6 +8533,8 @@ FindPresent(shot) {
         if !best or n > best.n
             best := { x: 1280 + (800 + (l + r) / 2 * step - 1280) * wide, y: 204 + (t + d) / 2 * step, w: w * step * wide, h: h * step, n: n }
     }
+    if best
+        Esp("present", 700, [["box", best.x - best.w / 2, best.y - best.h / 2, best.w, best.h, "Present", 0x47E557]], true)
     return best
 }
 
@@ -8579,7 +8668,7 @@ AimPresent(id) {
             continue
         }
         lost := 0, dx := p.x - 1280, dy := p.y - 684
-        Esp("aim", 600, [["box", p.x - p.w / 2, p.y - p.h / 2, p.w, p.h, "Present", 0x47E557]])
+        Esp("aim", 600, [["ring", p.x, p.y, 16, 0, "", 0xFF4D4D], ["line", 1280, 684, p.x, p.y, "", 0xFF4D4D]], true)
         if Abs(dx) > Max(12, p.w * 0.2) or Abs(dy) > Max(12, p.h * 0.2) {
             MoveMouseBy(Round(dx / pxPerCount), Round(dy / pxPerCount), id)
             Pause2(SettleTime, id)
