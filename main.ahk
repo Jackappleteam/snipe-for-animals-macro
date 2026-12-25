@@ -277,9 +277,10 @@ advBox.Value := IniRead(SettingsFile, "Advanced", "On", 0)
 
 ; --- rare spawns page
 rareMacros := Map()
-for i, name in ["Hunt", "Index", "Mystery", "Range"] {
-    box := MenuPart("check", "rare", 220 + (i - 1) * 134, 82, 128, 34, picks[name].label, { color: [0xF04848, 0xA82020], size: 13, click: Flip })
-    box.Value := IniRead(SettingsFile, "RareSpawns", name, 1)
+for name, place in Map("Hunt", [220, 107], "Index", [329, 96], "Mystery", [427, 107], "Range", [536, 128], "Presents", [666, 84]) {
+    box := MenuPart("check", "rare", place[1], 82, place[2], 34, picks[name].label, { color: [0xF04848, 0xA82020], size: 13, click: Flip })
+    ; the Presents macro only does presents until you tick it
+    box.Value := IniRead(SettingsFile, "RareSpawns", name, name != "Presents")
     rareMacros[name] := box
 }
 ; the game only announces these. Each can use a Lucky Snipe and can mention someone else
@@ -544,7 +545,7 @@ StopAll(message := "") {
 }
 
 ; What the macro has done so far
-Tally() => pickRange.Value ? "x2 clicked: " clicks : pickPresents.Value ? "Presents: " presents : "Shots: " hunts (presents ? ", presents: " presents : "")
+Tally() => pickRange.Value ? "x2 clicked: " clicks : pickPresents.Value ? "Presents: " presents (hunts ? ", shots: " hunts : "") : "Shots: " hunts (presents ? ", presents: " presents : "")
 
 ; F8: while a macro runs or starts, it lets go of everything and opens the macro again, so the menu
 ; is ready. With nothing running it closes the macro
@@ -842,7 +843,7 @@ DrawBackdrop() {
         }
     } else {
         art.Box(206, 92, 558, 282, 10, c.card), art.Write("How to use it", 220, 104, 300, 24, 14, c.text, true)
-        for i, line in pickPresents.Value ? ["Press Start or F7.", "It opens the scope and goes down and up all the zones.", "It shoots every present that shows up in your range, and no animals."] : ["Press Start or F7.", "It resets your character and walks into your shooting range.", "It clicks every purple x2 bubble. The game shoots for you."] {
+        for i, line in pickPresents.Value ? ["Press Start or F7.", "It opens the scope and goes down and up all the zones.", "It shoots every present that shows up in your range.", "Tick Presents on the Rare spawns page, and it goes for rare animals too."] : ["Press Start or F7.", "It resets your character and walks into your shooting range.", "It clicks every purple x2 bubble. The game shoots for you."] {
             art.Dot(232, 154 + (i - 1) * 40, 12, c.field), art.Write(i, 220, 142 + (i - 1) * 40, 24, 24, 12, c.text, true, 1)
             art.Write(line, 256, 142 + (i - 1) * 40, 480, 24, 14, c.text)
         }
@@ -1728,6 +1729,10 @@ TrySpawn(id) {
         return -1
     if pickRange.Value
         return 0
+    if pickPresents.Value {
+        ViewTo(0, 0, id)
+        return 0
+    }
     if indexZone and !pickHunt.Value {
         ViewTo(0, 0, id)
         ZoomToZone(id, indexZone)
@@ -2551,13 +2556,11 @@ HuntRounds(id) {
             WaitForScope(id, true)
             viewX := 0, viewY := 0
         }
-        if pickPresents.Value {
-            PresentRounds(id)
-            continue
-        }
         ; if you start it inside the scope the index is not known yet, so the first shot is a normal one
         indexing := pickMystery.Value or (pickIndex.Value and indexZone and indexNeed.Length)
-        if indexing and GoToIndexZone(id)
+        if pickPresents.Value
+            rank := PresentRounds(id)
+        else if indexing and GoToIndexZone(id)
             rank := FindForIndex(id)
         else {
             ReadyScope(id)
@@ -2574,7 +2577,10 @@ HuntRounds(id) {
             continue
         }
         if rank {
-            hunts += 1, sinceEquip += 1, sinceSell += 1, caught := "", rareShot := AnnouncedShot(rank)
+            hunts += 1, caught := "", rareShot := AnnouncedShot(rank)
+            ; equipping and selling are not for the Presents macro
+            if !pickPresents.Value
+                sinceEquip += 1, sinceSell += 1
             ; not when a picture of it is wanted
             if !rareShot
                 SkipCatch(id)
@@ -8507,7 +8513,8 @@ SteadyBar(id) {
     return now
 }
 
-; The Presents macro: zooms out and in over all the zones, and gets every present that shows up
+; The Presents macro: zooms out and in over all the zones, and gets every present that shows up. Returns the rarity when
+; it shot at a rare animal that was announced, and 0 when it is not in the scope any more
 PresentRounds(id) {
     global phase, viewX, viewY
     ReadyScope(id)
@@ -8515,9 +8522,14 @@ PresentRounds(id) {
     loop {
         phase := "Going down and up the zones until there is a present"
         Say(phase "`nPresents: " presents)
+        if spawn {
+            if rank := TrySpawn(id)
+                return Max(0, rank)
+            continue
+        }
         if SeesPresent() {
             if TryPresent(id) < 0
-                return
+                return 0
             ViewTo(0, 0, id)
             continue
         }
@@ -8533,14 +8545,14 @@ PresentRounds(id) {
                     continue
                 }
                 out := 0, now := ScopeZoom(shot)
-                if SeesPresent() or A_TickCount - start > 3000 or (closer ? now >= 0.99 : now >= 0 and now <= 0.006)
+                if spawn or SeesPresent() or A_TickCount - start > 3000 or (closer ? now >= 0.99 : now >= 0 and now <= 0.006)
                     break
             }
         } finally
             Send "{" key " up}"
         if out and !InScope(id)
-            return
-        if !SeesPresent()
+            return 0
+        if !spawn and !SeesPresent()
             Pause2(600, id), closer := !closer
     }
 }
