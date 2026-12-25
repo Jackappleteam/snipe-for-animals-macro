@@ -29,6 +29,7 @@ ClickHold  := 40       ; ms the left button is held
 MaxMinutes := 0        ; stop by itself after this many minutes. 0 = never
 
 ; Hunting
+RespawnGap := 30       ; ms between the keys that reset the character. Gets longer by itself on a slow computer
 WalkKey    := "s"      ; key that walks to the line from where you land after a catch
 WalkMax    := 45000    ; ms to walk before giving up
 LineLost   := 2000     ; ms without seeing the line, while walking to it, before giving up
@@ -120,6 +121,8 @@ unlocked := 0          ; Mystery hunt: how many animals the index said you have
 rangeNow := 0          ; your range as last read in the scope, 0 = not read
 shotColors := 0        ; colors and rarity of the animal that was just shot
 caught := ""           ; name of the animal that was just caught
+respawned := false     ; the character was reset during the catch, so it comes back close to the line
+respawnBad := 0        ; times in a row that this did not get to the line
 needReset := false     ; reset the character before the next walk, as it got stuck
 huntWin := 0           ; the Roblox window being used
 openFirst := false     ; the game has to be opened before the macro can start
@@ -274,6 +277,8 @@ recBox := MenuPart("switch", "settings", 220, 155, 530, 42, "Record while it run
 recBox.Value := IniRead(SettingsFile, "Record", "Video", 0)
 advBox := MenuPart("switch", "settings", 220, 197, 530, 42, "Advanced mode", { note: "Boxes on Roblox around what the macro sees, aims at and clicks. F6 hides them", click: Flip })
 advBox.Value := IniRead(SettingsFile, "Advanced", "On", 0)
+respawnBox := MenuPart("switch", "settings", 220, 239, 530, 42, "Respawn after a shot", { note: "Resets your character during the catch, so it is back at the line sooner", click: Flip })
+respawnBox.Value := IniRead(SettingsFile, "Hunt", "Respawn", 1)
 
 ; --- rare spawns page
 rareMacros := Map()
@@ -383,6 +388,7 @@ SaveChoices() {
     IniWrite recBox.Value, SettingsFile, "Record", "Video"
     IniWrite logBox.Value, SettingsFile, "Log", "Show"
     IniWrite advBox.Value, SettingsFile, "Advanced", "On"
+    IniWrite respawnBox.Value, SettingsFile, "Hunt", "Respawn"
     IniWrite equipBox.Value, SettingsFile, "Equip", "On"
     IniWrite ShotCount(equipEdit), SettingsFile, "Equip", "Every"
     IniWrite sellBox.Value, SettingsFile, "Sell", "On"
@@ -803,7 +809,7 @@ DrawBackdrop() {
     art.Write("F8 stops now or closes", 0, 438, 190, 20, 12, c.dim, false, 1)
     if page = "settings" {
         art.Box(206, 16, 558, 44, 10, c.card), art.Write("Theme", 220, 26, 150, 24, 14, c.text, true)
-        art.Box(206, 68, 558, 174, 10, c.card)
+        art.Box(206, 68, 558, 216, 10, c.card)
     } else if page = "rare" {
         art.Box(206, 16, 558, 114, 10, c.card), art.Write("Macros that go for them", 220, 26, 500, 24, 14, c.text, true)
         art.Write("When the game announces a rare animal, they hunt it first and then go on", 220, 50, 530, 20, 12, c.dim)
@@ -2502,9 +2508,10 @@ Hunt() {
 }
 
 HuntRounds(id) {
-    global hunts, viewX, viewY, rareShot, sinceEquip, equipFails, sinceSell, sellFails, indexCheck, indexShots, caught
+    global hunts, viewX, viewY, rareShot, respawned, sinceEquip, equipFails, sinceSell, sellFails, indexCheck, indexShots, caught
     landed := false    ; straight from a catch, so it is known which way the line is
     atHome := false    ; and it was home when it last looked
+    respawned := false
     loop {
         ; before anything else is shot or done
         if luckyUsed
@@ -2526,8 +2533,10 @@ HuntRounds(id) {
                 Pause2(!landed ? 0 : sellNow or (equipBox.Value and sinceEquip >= ShotCount(equipEdit)) ? AfterCatch : 150, id)
             else if landed and !needReset
                 Send "{" WalkKey " down}"
-            LeaveRange(id)
-            CloseAnimals(id)
+            if !respawned {
+                LeaveRange(id)
+                CloseAnimals(id)
+            }
             if sellNow or (equipBox.Value and sinceEquip >= ShotCount(equipEdit)) {
                 ; if it fails, try again after the next shot, but not forever
                 landed := false
@@ -2546,9 +2555,12 @@ HuntRounds(id) {
                 ReadIndex(id)
             else if FillsMystery() and indexCheck
                 ReadMystery(id)
-            CloseAnimals(id)
+            if !respawned
+                CloseAnimals(id)
             Say("Walking to the line...")
-            ReachLine(id, landed)
+            if !respawned or !StraightToLine(id)
+                ReachLine(id, landed and !respawned)
+            respawned := false
             ; in the scope this key zooms out
             if landed
                 Send "{" WalkKey " up}"
@@ -2581,9 +2593,13 @@ HuntRounds(id) {
             ; equipping and selling are not for the Presents macro
             if !pickPresents.Value
                 sinceEquip += 1, sinceSell += 1
+            respawned := RespawnNow(id)
             ; not when a picture of it is wanted
             if !rareShot
                 SkipCatch(id)
+            ; it stands with its back to the line when it comes back, so already hold the key to walk there
+            if respawned
+                Send "{" WalkKey " down}"
             LogScan(rank)
             Say("Shot " (RankNames[rank] ~= "^[AEIU]" ? "an " : "a ") RankNames[rank] ". Total shots: " hunts (seen.Length ? "`nSaw: " ListText(seen) : ""))
             indexShots += 1
@@ -3334,6 +3350,62 @@ ReachLine(id, landed := false) {
     if fresh
         useless += 1
     WalkToLine(id)
+}
+
+; Resets the character right after a hit. The game goes on with the catch, and the new character comes back
+; much closer to the line than where a catch puts you. Returns true when it did
+RespawnNow(id) {
+    ; not when something else has to be done at home first, or when it did not help the last times
+    if !respawnBox.Value or rareShot or luckyUsed or needReset or respawnBad >= 3 or !(WalkKey ~= "^[wasd]$")
+        return false
+    if (sellBox.Value and sinceSell >= ShotCount(sellEdit)) or (equipBox.Value and sinceEquip >= ShotCount(equipEdit))
+        return false
+    if pickIndex.Value or FillsMystery()
+        return false
+    for step in [["Escape", RespawnGap], ["r", RespawnGap], ["Enter", 0]] {
+        Check(id)
+        Send "{" step[1] " down}"
+        Sleep 30
+        Send "{" step[1] " up}"
+        Sleep step[2]
+    }
+    return true
+}
+
+; After such a reset: the walking key is already down, so wait until the hunt opens. Returns false when it does not
+StraightToLine(id) {
+    global respawnBad, RespawnGap
+    start := A_TickCount, pressed := start, menu := false, buttons := false
+    try {
+        loop {
+            shot := Look(id)
+            if ScreenKind(shot) != "home" {
+                respawnBad := 0
+                return true
+            }
+            now := A_TickCount - start
+            ; the buttons do not show while the Roblox menu is still open
+            buttons := buttons or PawButton(shot)
+            if now > 2500 and !menu and !buttons {
+                menu := true
+                LogRun("The menu was still open after the reset")
+                RespawnGap := Min(200, RespawnGap + 70)
+                Send "{Escape}"
+            }
+            if now > 4500
+                break
+            ; sometimes the new character does not notice a key that was already down when it came back
+            if A_TickCount - pressed >= 250 {
+                Send "{" WalkKey " up}{" WalkKey " down}"
+                pressed := A_TickCount
+            }
+            Pause2(15, id)
+        }
+    } finally
+        Send "{" WalkKey " up}"
+    respawnBad += 1
+    LogRun("Did not get to the line straight after the reset")
+    return false
 }
 
 ; Resets your character with the Roblox menu: Esc, R, Enter. Only at home, never in the scope.
