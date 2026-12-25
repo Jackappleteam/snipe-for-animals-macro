@@ -10,7 +10,7 @@
 ;  Macros only look and click while Roblox is the active window.
 ; ============================================================
 
-Version := "1.7.0"     ; must be the same as the release on GitHub, or the update banner never goes away
+Version := "1.7.1"     ; must be the same as the release on GitHub, or the update banner never goes away
 
 ; Opened from inside the zip, Windows only takes this one file out of it, and nothing works without the others
 if !FileExist(A_ScriptDir "\animals.txt") {
@@ -1522,19 +1522,25 @@ WatchSpawn(shot) {
 ; Every announcement in this picture: { rank, animal, zone }
 ReadSpawns(shot) {
     ; how big the letters are goes by the height of the window
-    h := shot.h, s := h / 1060, x := Max(0, shot.w // 2 - Round(h * 0.45)), y := Round(h * 0.03), w := Min(shot.w - x, Round(h * 0.9)), list := []
-    for line in LongLines(LetterShapes(shot, x, y, w, Round(h * 0.105), s * 0.8), s) {
-        texts := [ReadLine(line, -99, 2)]
-        found := ParseSpawn(texts)
-        ; blurry letters run into each other, and then the picture itself can read better
-        for ink in [SpawnInk, ColorInk]
-            if !found or found.animal = "" {
-                top := y + line.y0 - Round(8 * s)
-                texts.Push(ReadPixels(shot, x + Max(0, line.x0 - Round(60 * s)), top, Min(w, line.x1 - line.x0 + Round(120 * s)), line.y1 - line.y0 + Round(16 * s), h < 900 ? 2 : 1, ink))
-                found := ParseSpawn(texts)
-            }
-        if found
-            list.Push(found)
+    h := shot.h, s := h / 1060, x := Max(0, shot.w // 2 - Round(h * 0.45)), w := Min(shot.w - x, Round(h * 0.9)), list := []
+    ; at home the big bar of an event can be at the top, and then the announcement is under it
+    for part in nowSees = "scope" ? [[0.03, 0.105, 0.8]] : [[0.03, 0.105, 0.8], [0.148, 0.092, 1.0]] {
+        y := Round(h * part[1])
+        for line in LongLines(LetterShapes(shot, x, y, w, Round(h * part[2]), s * part[3]), s) {
+            texts := [ReadLine(line, -99, 2)]
+            found := ParseSpawn(texts)
+            ; blurry letters run into each other, and then the picture itself can read better
+            for ink in [SpawnInk, ColorInk]
+                if !found or found.animal = "" {
+                    top := y + line.y0 - Round(8 * s)
+                    texts.Push(ReadPixels(shot, x + Max(0, line.x0 - Round(60 * s)), top, Min(w, line.x1 - line.x0 + Round(120 * s)), line.y1 - line.y0 + Round(16 * s), h < 900 ? 2 : 1, ink))
+                    found := ParseSpawn(texts)
+                }
+            if found
+                list.Push(found)
+        }
+        if list.Length
+            break
     }
     return list
 }
@@ -2570,6 +2576,7 @@ HuntRounds(id) {
             WaitForScope(id, true)
             viewX := 0, viewY := 0
         }
+        respawned := false
         ; if you start it inside the scope the index is not known yet, so the first shot is a normal one
         indexing := pickMystery.Value or (pickIndex.Value and indexZone and indexNeed.Length)
         if pickPresents.Value
@@ -2606,6 +2613,10 @@ HuntRounds(id) {
             Say("Shot " (RankNames[rank] ~= "^[AEIU]" ? "an " : "a ") RankNames[rank] ". Total shots: " hunts (seen.Length ? "`nSaw: " ListText(seen) : ""))
             indexShots += 1
             atHome := FinishCatch(id)
+            ; it can come back right at the line, and then the hunt opens before home was seen. In the scope this
+            ; key zooms out, so it must not stay down
+            if respawned and !atHome
+                Send "{" WalkKey " up}"
             landed := true
             TellCatch()
             if indexing and !pickMystery.Value
@@ -2621,8 +2632,14 @@ ReadyScope(id) {
     global pxPerCount
     Say("Zooming to max range...")
     ; the game zooms in by itself when the scope opens, and that is quicker than starting over
-    if !(!viewX and !viewY and OpenedStraight(id) and CatchZoom(id, 0))
-        ZoomToMax(id)
+    if !(!viewX and !viewY and OpenedStraight(id) and CatchZoom(id, 0)) {
+        if !viewX and !viewY and zone and pxPerCount and !spawn and SeesPresent() {
+            ; after it, the Presents macro goes on from there and the others go to max range
+            if TryPresent(id) < 0 or pickPresents.Value
+                return
+        } else
+            ZoomToMax(id)
+    }
     FindZone(Look(id))
     if !pxPerCount {
         ; the measuring needs walls and trees, so first get the scope out of the sky
@@ -4778,13 +4795,13 @@ FinishCatch(id) {
             } else if A_TickCount - start < 15000
                 asked := 0, clicked := -9999, lastRead := ""
         }
-        if kind = "home" and (movie or A_TickCount - start > 8000) {
+        if kind = "home" and (movie or respawned or A_TickCount - start > 8000) {
             ; the buttons are back, so you can walk again
-            if movie and PawButton(shot)
+            if (movie or respawned) and PawButton(shot)
                 return true
             if !homeSince
                 homeSince := A_TickCount
-            if A_TickCount - homeSince > AfterCatch
+            if movie and A_TickCount - homeSince > AfterCatch or A_TickCount - start > 8000 + AfterCatch
                 return
         } else
             homeSince := 0
@@ -7169,7 +7186,7 @@ ZoomRing() {
 OpenedStraight(id) {
     loop 5 {
         shot := Look(id), now := ScopeZoom(shot), sky := ScopeSky(shot)
-        if now > 0.15 or (now >= 0 and sky >= 0.12 and sky <= 0.3)
+        if now > 0.15 or (now >= 0 and sky >= 0.06 and sky <= 0.3)
             return true
         Pause2(20, id)
     }
@@ -7205,6 +7222,11 @@ GoToIndexZone(id) {
                 return true
             }
         }
+        ; this also goes to the zone after it
+        if zone and pxPerCount and !spawn and SeesPresent() {
+            TryPresent(id)
+            return true
+        }
         ; the zoom is read looking straight ahead
         if viewY {
             ViewTo(0, 0, id)
@@ -7225,9 +7247,12 @@ EndsInZone(target) => target > 1 and target = zone and ZoomSpan() + 2 - target <
 ; Returns true when it went on to the end
 CatchZoom(id, target) {
     goal := !target ? 9 : target = 1 ? 0 : EndsInZone(target) ? 9 : Min(1, (target + 0.15 - 2) / ZoomSpan())
-    start := A_TickCount, last := -1, lastAt := 0, moving := false, taps := 0, stillAt := start
+    start := A_TickCount, last := -1, lastAt := 0, moving := false, taps := 0, stillAt := start, present := false
     while A_TickCount - start < 4000 {
         now := ScopeZoom(Look(id)), at := A_TickCount
+        ; there is a present: stop there, or right here when it is past it already
+        if !present and Mod(A_Index, 3) = 1 and zone and pxPerCount and !spawn and SeesPresent()
+            present := true, mark := PresentMark(lastShot), goal := mark >= 0.985 ? 9 : now >= mark ? 0 : mark
         ; the bar is full and stands still
         if goal = 9 and now >= 0.985 and (now >= 0.998 or Abs(now - last) < 0.004) {
             moving := true
@@ -7246,7 +7271,7 @@ CatchZoom(id, target) {
         DllCall("Sleep", "uint", 15)
     }
     LogRun("The game's zoom " (!moving ? "did not start" : taps ? "stopped after " taps " x S" : "went on to the end") " (" (A_TickCount - start) " ms)")
-    return goal = 9 and now >= 0.985
+    return !present and goal = 9 and now >= 0.985
 }
 
 ; How many zones the zoom bar covers. It starts at the second zone
@@ -7348,7 +7373,10 @@ ZoomStep(id, closer, ms, wheel) {
         }
         return
     }
-    key := closer ? "w" : "s"
+    key := closer ? "w" : "s", other := closer ? "s" : "w"
+    ; with both keys down nothing moves
+    if GetKeyState(other) and !GetKeyState(other, "P")
+        Send "{" other " up}"
     Send "{" key " down}"
     try
         Pause2(ms, id)
@@ -8599,10 +8627,13 @@ TryPresent(id) {
     while SeesPresent() {
         mark := PresentMark(lastShot)
         got := GetPresent(id, mark)
-        if got < 0
+        if got = -1
             return -1
-        if !got or (tries += 1) >= 4
-            presentNot := { mark: mark, until: A_TickCount + 45000 }
+        ; the zoom did not work, so it was not even looked for
+        if got = "zoom"
+            presentNot := { mark: mark, until: A_TickCount + 4000 }
+        else if !got or (tries += 1) >= 4
+            presentNot := { mark: mark, until: A_TickCount + 15000 }
         Look(id)
     }
     if pickPresents.Value
@@ -8621,13 +8652,14 @@ TryPresent(id) {
 ; Zooms to it, looks for it, shoots it and waits until it is open. 1 = got it, 0 = did not, -1 = out of the scope
 GetPresent(id, mark) {
     global presents, phase
-    phase := "Going for a present"
+    phase := "Going for a present", zoomed := false
     Say(phase "...")
     ViewTo(0, 0, id)
     ; level with the mark it is still a bit away, so first a little closer
     for back in [-0.01, 0.012, -0.028] {
         if !ZoomToMark(id, mark - back)
             continue
+        zoomed := true
         for spot in [[0, 0], [0, 150], [-430, 60], [430, 60], [430, 260], [-430, 260], [0, 330]] {
             ViewTo(spot[1], spot[2], id)
             Pause2(SettleTime + 40, id)
@@ -8668,7 +8700,7 @@ GetPresent(id, mark) {
     Say("Did not find the present. Going on")
     if lastShot
         SaveMiss()
-    return 0
+    return zoomed ? 0 : "zoom"
 }
 
 ; Puts the crosshair on it and shoots. Not while an animal walks in front of it
