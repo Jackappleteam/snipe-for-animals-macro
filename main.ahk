@@ -4089,13 +4089,23 @@ TopRank() {
     return rank
 }
 
+; The same without Ascended and Infinite, as those only come as an announced spawn. Counting them, the best 2
+; of Subzero were never there, and it passed up every Cosmic in the first row
+TopWalking() {
+    top := TopRank()
+    loop Min(top, 12)
+        if rankBoxes[rank := Min(top, 12) - A_Index + 1].Value
+            return rank
+    return top
+}
+
 ; The lowest rarity to shoot on sight during this sweep
 Least(sweep) {
     if sweep > 4
         return 1
     first := sightList.Value
     if first = sightNames.Length
-        first := zone ? TopRank() - 1 : RankNames.Length + 1
+        first := zone ? TopWalking() - 1 : RankNames.Length + 1
     if sweep <= 2
         return first
     return Max(1, Min(first, TopRank()) - 2)
