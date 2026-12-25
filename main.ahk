@@ -158,6 +158,8 @@ zone := 0              ; the deepest zone you can reach, read from your range in
 AppName := "Snipe For Animals Macro"
 IconFile := A_ScriptDir "\icon.ico"
 try TraySetIcon IconFile
+; its own place in the taskbar. Otherwise Windows shows the icon of AutoHotkey there
+try DllCall("shell32\SetCurrentProcessExplicitAppUserModelID", "wstr", "JackAppleTeam.SnipeForAnimalsMacro")
 A_IconTip := AppName
 
 ; side = left bar, card = boxes, field = buttons and inputs
@@ -3219,10 +3221,23 @@ LeaveRange(id) {
     }
 }
 
+; You hold the animal you caught, and a big one hides the line. Slot 1 is the gun: the first press takes
+; that instead of the animal, the second one puts it away
+EmptyHands(id) {
+    loop 2 {
+        Send "{1 down}"
+        Sleep 40
+        Send "{1 up}"
+        Pause2(70, id)
+    }
+}
+
 ; Looks straight down, so the orange line can be seen whichever way the camera was
 ; turned. Returns the line, 0 if it cannot find it, or "gone" if you are not at home any more
 LookDown(id) {
     shot := Look(id)
+    if ScreenKind(shot) = "home"
+        EmptyHands(id)
     ; the mouse must be over the game, not over a button
     DllCall("SetCursorPos", "int", Round(shot.x + shot.w * 0.3), "int", Round(shot.y + shot.h * 0.7))
     TurnCamera(0, 900, id)
@@ -3318,18 +3333,23 @@ WalkFromAbove(id, landed := false) {
             Send "{" WalkKey " up}"
     if !line {
         landed := false
-        ; something blocks the camera, so try once more from a few steps up the screen
-        HoldKeys(["w"])
-        try
-            Pause2(900, id)
-        finally
-            HoldKeys("")
-        if !(line := LookDown(id))
+        ; something blocks the camera. If it is the animal in front of you, turning around is enough. If not,
+        ; try once more from a few steps up the screen
+        for ms in [200, 900] {
+            HoldKeys(["w"])
+            try
+                Pause2(ms, id)
+            finally
+                HoldKeys("")
+            if line := LookDown(id)
+                break
+        }
+        if !line
             return false
     }
     if line = "gone"
         return true
-    start := A_TickCount, held := landed ? WalkKey : "", lostAt := 0, best := 1e9, bestAt := start, detour := 0, close := 0, wasBeside := -1
+    start := A_TickCount, held := landed ? WalkKey : "", lostAt := 0, best := 1e9, bestAt := start, detour := 0, close := 0, wasBeside := -1, away := 0
     try {
         loop {
             shot := Look(id)
@@ -3352,7 +3372,8 @@ WalkFromAbove(id, landed := false) {
             }
             if !(line := FindLine(shot)) {
                 lostAt := lostAt ? lostAt : now
-                if now - Max(lostAt, popupAt) > LineLost
+                ; on the way straight to it: long enough to get there without seeing it
+                if now - Max(lostAt, popupAt) > (wasBeside = 0 ? Max(LineLost, away * 260 + 800) : LineLost)
                     return false
                 Pause2(10, id)
                 continue
@@ -3427,14 +3448,117 @@ LineGoal(line) {
 ; Its glow often makes a part of it too pale, so a found piece is followed to both real ends.
 ; If that is still short, or there is nothing, it looks again for paler orange and takes the longest
 FindLine(shot) {
-    line := FindOrange(shot, false)
+    parts := []
+    line := FindOrange(shot, false, parts)
     if line
         line := WholeLine(shot, line)
     if line and line.to - line.from >= 40
-        return EspLine(line)
-    if pale := FindOrange(shot, true)
+        return EspLine(CoveredLine(shot, line, parts))
+    if pale := FindOrange(shot, true, parts)
         pale := WholeLine(shot, pale)
-    return EspLine(!line or (pale and pale.to - pale.from > line.to - line.from) ? pale : line)
+    return EspLine(CoveredLine(shot, !line or (pale and pale.to - pale.from > line.to - line.from) ? pale : line, parts))
+}
+
+; The animal you caught is held in front of you, and a big one hides a part of the line, or its middle. The
+; line always has the same shape, so its thickness and the picture tell how long it has to be. When it is too
+; short, this looks for the rest on the other side of the animal. When there is no rest, the end that you are
+; next to is the hidden one, and the line goes on from the other end. parts = all orange pieces that were seen
+CoveredLine(shot, line, parts) {
+    static sure := 0, sureAt := 0
+    full := 28.8 * 1.903 * shot.h / shot.w    ; with the camera as far away as it goes, so it is never shorter
+    if line {
+        if line.openFrom or line.openTo
+            return line
+        if (thick := LineThick(shot, line)) >= 3
+            full := Max(full, thick * 11.6)
+        a := PointOn(line, line.from), b := PointOn(line, line.to), long := line.to - line.from
+        if long >= full * 0.88
+            return Known(line)
+        ; the rest of it, further on in the same direction
+        far := 0
+        for way in [-1, 1] {
+            d := way < 0 ? line.from : line.to, row := 0, limit := full * 1.08 - long
+            loop Floor(limit * 2) {
+                p := PointOn(line, d + way * A_Index * 0.5), n := 0
+                loop 13
+                    n += OrangeAt(p.x - line.uy * (A_Index - 7) * 0.5, p.y + line.ux * (A_Index - 7) * 0.5)
+                row := n >= 3 and n <= 10 ? row + 1 : 0
+                if row >= 4 and (!far or far.way = way or A_Index * 0.5 > far.gap)
+                    far := { way: way, gap: A_Index * 0.5, d: d + way * A_Index * 0.5 }
+            }
+        }
+        if far and long + far.gap >= full * 0.88 {
+            if far.way < 0
+                line.from := far.d
+            else
+                line.to := far.d
+            return Known(line)
+        }
+        if Button(a) or Button(b)
+            return line
+        ; only one end shows. While you walk, the line can only be where it just was
+        me := (64 - line.x) * line.ux + (33.5 - line.y) * line.uy
+        fromHidden := Abs(line.from - me) < Abs(line.to - me)
+        if me > line.from and me < line.to and sure and A_TickCount - sureAt < 700
+            fromHidden := Jump(line.to - full / 2) < Jump(line.from + full / 2)
+        ; too far away for the animal to reach it
+        if Abs((fromHidden ? line.from : line.to) - me) > 26
+            return line
+        if fromHidden
+            line.from := line.to - full
+        else
+            line.to := line.from + full
+        return me > line.from and me < line.to ? line : Known(line)
+    }
+    ; only small pieces: two that together are just as long as the line and lie on it
+    best := 0
+    for i, p in parts
+        loop i - 1 {
+            q := parts[A_Index], dx := q.x - p.x, dy := q.y - p.y, d := Sqrt(dx * dx + dy * dy)
+            if d < full * 0.45 or d > full * 1.05
+                continue
+            ux := dx / d, uy := dy / d, from := 1e9, to := -1e9, wide := 0
+            for part in [p, q]
+                for c in part.group {
+                    along := (c[1] - p.x) * ux + (c[2] - p.y) * uy, aside := Abs((c[1] - p.x) * uy - (c[2] - p.y) * ux)
+                    from := Min(from, along), to := Max(to, along), wide := Max(wide, aside)
+                }
+            long := to - from + 1
+            if wide > 2.1 or long < full * 0.9 or long > full * 1.08
+                continue
+            if !best or Abs(long - full) < best.miss
+                best := { miss: Abs(long - full), x: p.x, y: p.y, ux: ux, uy: uy, from: from - 0.5, to: to + 0.5, openFrom: false, openTo: false }
+        }
+    return best ? Known(best) : 0
+
+    PointOn(l, d) => { x: l.x + 0.5 + d * l.ux, y: l.y + 0.5 + d * l.uy }
+    OrangeAt(x, y) => IsLine(Pixel(shot.bits, shot.w, shot.h, x * shot.w / 128, y * shot.w / 128))
+    ; the buttons of the game cover a part of the picture too
+    Button(p) => (p.x < 11 and p.y > 19 and p.y < 45) or (p.x > 107 and p.y < 41)
+    ; how far the middle of the line would have jumped
+    Jump(d) => Abs(line.x + d * line.ux - sure.x) + Abs(line.y + d * line.uy - sure.y)
+    Known(l) {
+        m := (l.from + l.to) / 2, sure := { x: l.x + m * l.ux, y: l.y + m * l.uy }, sureAt := A_TickCount
+        return l
+    }
+}
+
+; How thick the line is in cells: the middle one of all places along it
+LineThick(shot, line) {
+    cell := shot.w / 128, list := "", d := line.from + 1
+    while d < line.to - 1 {
+        n := 0, x := line.x + 0.5 + d * line.ux, y := line.y + 0.5 + d * line.uy
+        loop 33 {
+            off := (A_Index - 17) * 0.25
+            if IsLine(Pixel(shot.bits, shot.w, shot.h, (x - line.uy * off) * cell, (y + line.ux * off) * cell))
+                n += 1
+        }
+        list .= n "`n", d += 0.5
+    }
+    if list = ""
+        return 0
+    all := StrSplit(Sort(RTrim(list, "`n"), "N"), "`n")
+    return all[(all.Length + 1) // 2] * 0.25
 }
 
 ; Makes a piece of the line as long as the line really is
@@ -3453,7 +3577,7 @@ WholeLine(shot, line) {
     AtEdge(p) => p.x < 3 or p.x > 124 or p.y > rows - 4 or p.y < 5
 }
 
-FindOrange(shot, pale) {
+FindOrange(shot, pale, parts := 0) {
     static cells := [], size := ""
     cell := shot.w / 128, rows := Min(68, Floor(shot.h / cell)), grid := Map(), order := []
     ; It looks at five spots in every cell. Those are the same in every picture of this size, so they are
@@ -3509,13 +3633,18 @@ FindOrange(shot, pale) {
                 }
             }
         }
-        if group.Length < 18 or (best and group.Length <= best.n)
+        big := group.Length >= 18 and !(best and group.Length <= best.n)
+        if !big and !(parts and group.Length >= 5 and group.Length < 60)
             continue
         ; middle and main direction
         mx := 0, my := 0, xx := 0, yy := 0, xy := 0, n := group.Length
         for c in group
             mx += c[1], my += c[2]
         mx /= n, my /= n
+        if parts and n < 60 and parts.Length < 40
+            parts.Push({ x: mx, y: my, group: group })
+        if !big
+            continue
         for c in group
             xx += (c[1] - mx) ** 2, yy += (c[2] - my) ** 2, xy += (c[1] - mx) * (c[2] - my)
         root := Sqrt((xx - yy) ** 2 + 4 * xy * xy), long := (xx + yy + root) / 2 / n, thin := (xx + yy - root) / 2 / n
@@ -5544,6 +5673,11 @@ SellSpot(shot, line, &length) {
 ; the line to your side of it (n). length keeps the longest length seen
 LineSides(shot, line, &length) {
     ends := TraceLine(shot, line), a := ends[1], b := ends[2]
+    ; an animal hides a part of it, and FindLine worked out where it ends
+    if Sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2) < line.to - line.from - 2.5 {
+        a := { x: line.x + 0.5 + line.from * line.ux, y: line.y + 0.5 + line.from * line.uy }
+        b := { x: line.x + 0.5 + line.to * line.ux, y: line.y + 0.5 + line.to * line.uy }
+    }
     long := Max(1, Sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2)), length := Max(length, long)
     ux := (b.x - a.x) / long, uy := (b.y - a.y) / long
     ; from the line to your side of it
