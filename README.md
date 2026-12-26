@@ -14,7 +14,7 @@ A macro that plays the Roblox game **Snipe for Animals** for you. It watches you
 
 **Shooting range** walks into your shooting range and clicks the purple x2 bubbles for you.
 
-**Presents** is for the Christmas event. It goes down and up all the zones until a present shows up, gets it and waits for the next one.
+**Events** is for the Christmas event and has three styles. Presents goes down and up all the zones until a present shows up, gets it and waits for the next one. Peppermint waits in Subzero until Santa turns an animal red and white, and only shoots those. Both does the two together.
 
 You can also have it:
 
