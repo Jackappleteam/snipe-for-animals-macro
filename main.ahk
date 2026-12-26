@@ -10,7 +10,7 @@
 ;  Macros only look and click while Roblox is the active window.
 ; ============================================================
 
-Version := "1.7.1"     ; must be the same as the release on GitHub, or the update banner never goes away
+Version := "1.7.2"     ; must be the same as the release on GitHub, or the update banner never goes away
 
 ; Opened from inside the zip, Windows only takes this one file out of it, and nothing works without the others
 if !FileExist(A_ScriptDir "\animals.txt") {
@@ -7290,6 +7290,23 @@ CheckIndexRange() {
 ; Zooms until the zone is right in front of you. Every zone takes the same part of the zoom bar,
 ; and the name that shows at the top tells whether it is the right one
 ZoomToZone(id, target) {
+    static fails := 0, worked := 0
+    if ZoomTo(id, target) {
+        fails := 0, worked := id
+        return true
+    }
+    if ScreenKind(Look(id)) != "scope"
+        return false
+    ; maybe a key is still down that works against it
+    ReleaseKeys()
+    if worked = id and (fails += 1) >= 2 {
+        fails := 0
+        throw HuntStop("The scope does not zoom anymore")
+    }
+    return false
+}
+
+ZoomTo(id, target) {
     global zoneFloor := KnownFloor(target)
     static speed := 0.00065    ; part of the zoom bar per ms that W or S is held, corrected while zooming
     Say("Zooming to " Zones[target].name "...")
@@ -8468,6 +8485,7 @@ SaveJpeg(shot, path) {
 ; While a present is out there, the game shows a small one next to the zoom bar, as high as the knob is when you look
 ; at it. Returns where that is on the bar: 0 = zoomed out, 1 = max range, -1 = there is none
 PresentMark(shot) {
+    static behindAt := 0
     most := 0, best := 0, rows := []
     y := 400
     while y < 940 {
@@ -8502,10 +8520,76 @@ PresentMark(shot) {
     }
     bar := BarPlace(shot), kx := bar.k * 2560 / shot.w, ky := bar.k * 1369 / shot.h
     Esp("mark", 900, [["box", bar.x * 2560 / shot.w + 40 * kx, bar.y * 1369 / shot.h + (396 + 4 * sum / n - 32 - 999.5) * ky, 74 * kx, 64 * ky, "Present", 0x47E557]])
-    return Max(0, Min(1, (KnobLow + 37 - (396 + 4 * sum / n)) / (KnobLow - KnobHigh)))
+    mark := (KnobLow + 37 - (396 + 4 * sum / n)) / (KnobLow - KnobHigh)
+    ; one this close is behind the scope, also when it is zoomed all the way out. One at -0.03 is just in view
+    if mark < -0.038 {
+        if !behindAt or A_TickCount - behindAt > 45000
+            behindAt := A_TickCount, LogRun("There is a present, but it is behind the scope")
+        return -1
+    }
+    return Max(0, Min(1, mark))
 }
 
 ; It blinks: its red and yellow get paler every second
+; The same when a part is hidden behind something, or it is seen from a corner: then there is no red on both
+; sides. The big yellow bow on top is still there, with red right below it. The place it returns is in what can be seen
+FindBow(red, cols, lines, step, wide) {
+    best := 0, done := Buffer(cols * lines, 0)
+    loop cols * lines {
+        at0 := A_Index - 1
+        if NumGet(red, at0, "uchar") != 1 or NumGet(done, at0, "uchar")
+            continue
+        todo := [at0], NumPut("uchar", 1, done, at0), all := [], l := cols, r := 0, t := lines, d := 0
+        while todo.Length {
+            p := todo.Pop(), px := Mod(p, cols), py := p // cols, all.Push(p)
+            l := Min(l, px), r := Max(r, px), t := Min(t, py), d := Max(d, py)
+            for q in [[-1, 0], [1, 0], [0, -1], [0, 1]] {
+                nx := px + q[1], ny := py + q[2]
+                if nx < 0 or ny < 0 or nx >= cols or ny >= lines
+                    continue
+                to := ny * cols + nx
+                if !NumGet(done, to, "uchar") and NumGet(red, to, "uchar")
+                    NumPut("uchar", 1, done, to), todo.Push(to)
+            }
+        }
+        w := r - l + 1, h := d - t + 1
+        if w < 6 or h < 9 or w > 45 or h > 55 or w > h * 1.5 or h > w * 2.4 or all.Length < w * h * 0.25
+            continue
+        ; the bow is the top part
+        cut := t + h * 0.3, topRed := 0, topGold := 0, lowRed := 0, lowGold := 0
+        for p in all {
+            gold := NumGet(red, p, "uchar") = 2
+            if p // cols < cut
+                topGold += gold, topRed += !gold
+            else
+                lowGold += gold, lowRed += !gold
+        }
+        if topGold < w * h * 0.3 * 0.25 or topRed > topGold * 0.3 or lowRed < w * h * 0.7 * 0.12 or lowGold < w * h * 0.7 * 0.08 or lowGold > lowRed * 3
+            continue
+        if best and all.Length <= best.n
+            continue
+        ; the spot below the bow with the most of it around it
+        spot := 0, most := -1
+        for p in all {
+            px := Mod(p, cols), py := p // cols
+            if py < cut
+                continue
+            n := 0
+            loop 5 {
+                ny := py + A_Index - 3
+                loop 5 {
+                    nx := px + A_Index - 3
+                    n += nx >= 0 and nx < cols and ny >= 0 and ny < lines and NumGet(red, ny * cols + nx, "uchar") > 0
+                }
+            }
+            n -= (Abs(px - (l + r) / 2) + Abs(py - (t + d) / 2)) / (w + h)
+            if n > most
+                most := n, spot := p
+        }
+        best := { x: 1280 + (800 + Mod(spot, cols) * step - 1280) * wide, y: 204 + spot // cols * step, w: w * step * wide * 0.6, h: h * step * 0.6, n: all.Length, bow: true }
+    }
+    return best
+}
 IsWrap(c) {
     r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
     return r > 135 and r - g > 85 and r - b > 68 and g < 140 and g - b < 30
@@ -8578,6 +8662,9 @@ FindPresent(shot) {
         if !best or n > best.n
             best := { x: 1280 + (800 + (l + r) / 2 * step - 1280) * wide, y: 204 + (t + d) / 2 * step, w: w * step * wide, h: h * step, n: n }
     }
+    ; not in the first part of the farm, as the farmer there has a red scarf below yellow hair
+    if !best and ScopeZoom(shot) > 0.04
+        best := FindBow(red, cols, lines, step, wide)
     if best
         Esp("present", 700, [["box", best.x - best.w / 2, best.y - best.h / 2, best.w, best.h, "Present", 0x47E557]], true)
     return best
@@ -8704,8 +8791,11 @@ GetPresent(id, mark) {
 }
 
 ; Puts the crosshair on it and shoots. Not while an animal walks in front of it
+; Is there a word of an animal near the crosshair? It does not matter which one
+AnyLabel(shot) => LetterLines(shot, shot.w // 2 - 230, shot.h // 2 - 190, 460, 230, 1).Length > 0
+
 AimPresent(id) {
-    start := A_TickCount, lost := 0
+    start := A_TickCount, lost := 0, wait := 0
     while A_TickCount - start < 5000 {
         shot := Look(id)
         if ScreenKind(shot) != "scope"
@@ -8723,8 +8813,10 @@ AimPresent(id) {
             Pause2(SettleTime, id)
             continue
         }
-        ; the word is right above the crosshair when it is on an animal
-        if (label := FindLabel(shot)) and Abs(label.x * 2560 / shot.w - 1280) < 100 {
+        ; while an animal's word is anywhere near the crosshair the game shoots that animal, also when it stands next to
+        ; the present. Most walk on, so wait a bit
+        if AnyLabel(shot) and (!wait or A_TickCount - wait < 3000) {
+            wait := wait || A_TickCount
             Pause2(60, id)
             continue
         }
