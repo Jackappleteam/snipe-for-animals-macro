@@ -10,7 +10,7 @@
 ;  Macros only look and click while Roblox is the active window.
 ; ============================================================
 
-Version := "1.7.3"     ; must be the same as the release on GitHub, or the update banner never goes away
+Version := "1.7.4"     ; must be the same as the release on GitHub, or the update banner never goes away
 
 ; Opened from inside the zip, Windows only takes this one file out of it, and nothing works without the others
 if !FileExist(A_ScriptDir "\animals.txt") {
@@ -40,6 +40,7 @@ SweepStep  := 70       ; pixels between looks
 SweepRows  := [60, 150, 240, 330] ; how far down to look, in pixels: far first, then nearer
 SettleTime := 60       ; ms to wait after moving the scope
 AimBelow   := 60       ; pixels below the label to aim at
+GoldShare  := 0.3      ; a red thing with more yellow than this is a present, not a peppermint animal
 LookLower  := 90       ; how much lower to look while the scope zooms in for the mystery hunt, in pixels
 PlaceId    := "134649509355224"    ; Snipe for Animals, to join it again
 RejoinWait := [5, 15, 30, 60, 120, 300, 600, 600, 900, 900]    ; seconds to wait before each try to join again
@@ -106,6 +107,8 @@ popupAt := 0           ; when a window that got in the way was last closed
 runId := 0
 hunts := 0
 presents := 0          ; presents it got
+peppers := 0           ; peppermint animals it hit
+pepperShot := false    ; the last shot was at one
 presentNot := 0        ; the one it could not find, so it does not keep trying
 presentWait := 0       ; how long it waited for animals next to this present, in ms
 sinceEquip := 0        ; shots since the best animals were last equipped
@@ -312,11 +315,16 @@ photoBox.Value := IniRead(SettingsFile, "Discord", "Picture", 1)
 luckyUsed := IniRead(SettingsFile, "LuckySnipe", "LeftOn", 0) = 1
 
 ; --- event page
-presentBox := MenuPart("switch", "event", 220, 20, 530, 42, "Go for presents when seen", { note: "Leaves what it is doing, gets the present and then goes on where it was", click: Flip })
+tabPresents := MenuPart("area", "event", 206, 16, 275, 34, "Presents", { under: "bg", click: PickEvent })
+tabPepper := MenuPart("area", "event", 489, 16, 275, 34, "Peppermint", { under: "bg", click: PickEvent })
+tabPepper.val := IniRead(SettingsFile, "Menu", "EventTab", "Presents") = "Peppermint", tabPresents.val := !tabPepper.val
+pepperBox := MenuPart("switch", "peppermint", 220, 64, 530, 42, "Go for peppermint animals first", { note: "When one is in sight, it shoots that one before any other animal", click: Flip })
+pepperBox.Value := IniRead(SettingsFile, "Peppermint", "On", 0)
+presentBox := MenuPart("switch", "presents", 220, 64, 530, 42, "Go for presents when seen", { note: "Leaves what it is doing, gets the present and then goes on where it was", click: Flip })
 presentBox.Value := IniRead(SettingsFile, "Presents", "On", 0)
 presentMacros := Map()
 for i, name in ["Hunt", "Index", "Mystery"] {
-    box := MenuPart("check", "event", 220 + (i - 1) * 134, 82, 128, 34, picks[name].label, { color: [0xF04848, 0xA82020], size: 13, click: Flip })
+    box := MenuPart("check", "presents", 220 + (i - 1) * 134, 120, 128, 34, picks[name].label, { color: [0xF04848, 0xA82020], size: 13, click: Flip })
     box.Value := IniRead(SettingsFile, "Presents", name, 1)
     presentMacros[name] := box
 }
@@ -402,6 +410,7 @@ SaveChoices() {
     for name, box in rareMacros
         IniWrite box.Value, SettingsFile, "RareSpawns", name
     IniWrite presentBox.Value, SettingsFile, "Presents", "On"
+    IniWrite pepperBox.Value, SettingsFile, "Peppermint", "On"
     for name, box in presentMacros
         IniWrite box.Value, SettingsFile, "Presents", name
     for rank, box in rareRanks
@@ -516,6 +525,7 @@ BeginMacro() {
     viewOff := false
     spawn := 0, spawnTold := [], chased := 0, rareShot := 0, rangeNow := 0
     clicks := 0
+    global peppers := 0, pepperShot := false
     hunts := 0, presents := 0, presentNot := 0, sinceEquip := 0, equipFails := 0, sinceSell := 0, sellFails := 0
     runId += 1
     startedAt := A_TickCount
@@ -555,7 +565,7 @@ StopAll(message := "") {
 }
 
 ; What the macro has done so far
-Tally() => pickRange.Value ? "x2 clicked: " clicks : pickPresents.Value ? "Presents: " presents (hunts ? ", shots: " hunts : "") : "Shots: " hunts (presents ? ", presents: " presents : "")
+Tally() => pickRange.Value ? "x2 clicked: " clicks : pickPresents.Value ? "Presents: " presents (hunts ? ", shots: " hunts : "") : "Shots: " hunts (presents ? ", presents: " presents : "") (peppers or (pepperBox.Value and pickMystery.Value) ? ", peppermints: " peppers : "")
 
 ; F8: while a macro runs or starts, it lets go of everything and opens the macro again, so the menu
 ; is ready. With nothing running it closes the macro
@@ -822,11 +832,13 @@ DrawBackdrop() {
         for rank in rareRanks
             art.Box(420, 194 + (rank - 11) * 33, 160, 29, 8, c.field), art.Box(590, 194 + (rank - 11) * 33, 160, 29, 8, c.field)
     } else if page = "event" {
-        art.Box(206, 16, 558, 114, 10, c.card)
-        art.Box(206, 142, 558, 232, 10, c.card), art.Write("Christmas presents", 220, 154, 500, 24, 14, c.text, true)
-        for i, line in ["A small present next to the zoom bar shows that there is one, and where.", "The macro zooms to it, shoots it and waits until it is open.", "You stay in the scope, so the hunt goes on right away.", "Only want presents? Pick Presents on the Macro page."] {
-            art.Dot(232, 204 + (i - 1) * 40, 12, c.field), art.Write(i, 220, 192 + (i - 1) * 40, 24, 24, 12, c.text, true, 1)
-            art.Write(line, 256, 192 + (i - 1) * 40, 490, 24, 14, c.text)
+        art.Box(206, 60, 558, 106, 10, c.card), art.Box(206, 176, 558, 198, 10, c.card)
+        art.Write(tabPepper.val ? "Peppermint animals" : "Christmas presents", 220, 186, 500, 24, 14, c.text, true)
+        if tabPepper.val
+            art.Write("Only for Mystery hunt, in the Subzero area", 220, 120, 530, 34, 14, c.text)
+        for i, line in tabPepper.val ? ["Santa drops gift bombs. An animal that gets hit turns red and white.", "When Mystery hunt gets to Subzero, it looks for one first.", "Is there more than one? Then a mystery one goes first.", "Without one it hunts like always, so it never waits for Santa."] : ["A small present next to the zoom bar shows that there is one, and where.", "The macro zooms to it, shoots it and waits until it is open.", "You stay in the scope, so the hunt goes on right away.", "Only want presents? Pick Presents on the Macro page."] {
+            art.Dot(232, 230 + (i - 1) * 36, 12, c.field), art.Write(i, 220, 218 + (i - 1) * 36, 24, 24, 12, c.text, true, 1)
+            art.Write(line, 256, 218 + (i - 1) * 36, 490, 24, 14, c.text)
         }
     } else if page = "discord" {
         art.Box(206, 16, 558, 164, 10, c.card), art.Box(220, 110, 400, 34, 8, c.field)
@@ -900,7 +912,7 @@ ShowPage(name) {
 ; Shows what belongs to this page. The hunting settings are only there when hunting is picked
 ShowHuntParts() {
     hunting := page = "macro" and !pickRange.Value and !pickPresents.Value
-    shows(part) => part.page = "all" or (part.page = "update" and bannerTop) or part.page = page or (hunting and (part.page = "hunt" or part.page = (pickIndex.Value ? "index" : pickMystery.Value ? "mystery" : "rarity") or (pickMystery.Value and part.page = (styleFill.val ? "fill" : "farm"))))
+    shows(part) => part.page = "all" or (part.page = "update" and bannerTop) or part.page = page or (page = "event" and part.page = (tabPepper.val ? "peppermint" : "presents")) or (hunting and (part.page = "hunt" or part.page = (pickIndex.Value ? "index" : pickMystery.Value ? "mystery" : "rarity") or (pickMystery.Value and part.page = (styleFill.val ? "fill" : "farm"))))
     DrawBackdrop()
     for part in parts
         if !shows(part)
@@ -929,6 +941,13 @@ PickMacro(choice) {
 
 ; The name of the picked macro in the settings
 ModeName() => pickRange.Value ? "Range" : pickIndex.Value ? "Index" : pickMystery.Value ? "Mystery" : pickPresents.Value ? "Presents" : "Hunt"
+
+; The two sections of the Event page
+PickEvent(part, *) {
+    tabPresents.val := part = tabPresents, tabPepper.val := part = tabPepper
+    IniWrite part.label, SettingsFile, "Menu", "EventTab"
+    ShowHuntParts()
+}
 
 ; Mystery hunt: farm one area, or go through the mystery index
 PickStyle(part, *) {
@@ -2526,7 +2545,7 @@ Hunt() {
 }
 
 HuntRounds(id) {
-    global hunts, viewX, viewY, rareShot, respawned, sinceEquip, equipFails, sinceSell, sellFails, indexCheck, indexShots, caught
+    global peppers, pepperShot, hunts, viewX, viewY, rareShot, respawned, sinceEquip, equipFails, sinceSell, sellFails, indexCheck, indexShots, caught
     landed := false    ; straight from a catch, so it is known which way the line is
     atHome := false    ; and it was home when it last looked
     respawned := false
@@ -2603,11 +2622,13 @@ HuntRounds(id) {
                 rank := FindAndShoot(id)
         }
         if rank and !ShotHit(id) {
+            pepperShot := false
             Say("Missed. Trying again...")
             RetrySpawn()
             continue
         }
         if rank {
+            peppers += pepperShot, pepperShot := false
             hunts += 1, caught := "", rareShot := AnnouncedShot(rank)
             ; equipping and selling are not for the Presents macro
             if !pickPresents.Value
@@ -8267,6 +8288,8 @@ FindForIndex(id) {
             visited := []
         if rank := TrySpawn(id)
             return Max(0, rank)
+        if rank := TryPeppermint(id, sweep = 1)
+            return Max(0, rank)
         if rank := VisitMoving(id, turn)
             return Max(0, rank)
         if rank := VisitThings(id, turn, visited)
@@ -8409,6 +8432,8 @@ LookForIndex(id, turn, top := "", still := false, wide := 0) {
         ; anything goes, as long as it stands in the area. Not forever, in case the floor was misread
         if turn < 6 and OnOtherFloor(shot, label)
             return 0
+        if red := TryPeppermint(id, false)
+            return red
         LogRun("Going for the first one: " RankNames[rank])
         ; the game shoots the animal whose word shows, also when the crosshair is a bit beside it
         if Abs(label.x / s - 1280) <= 90 or SureShot(shot, label) or Abs(label.x / s - 1280) + 30 <= Min(200, wide) * 0.45 {
@@ -8459,6 +8484,183 @@ LookForIndex(id, turn, top := "", still := false, wide := 0) {
     }
     LogRun("Index: going for " pick)
     return AimThing(id, rank, label, seenAt, atX, atY) ? rank : 0
+}
+
+; ---------- PEPPERMINT ----------
+; Santa flies over the zones and drops gift bombs. An animal that gets hit turns red and white with a pink
+; glow. In Subzero nothing else is red, so it goes by that color. Other zones have red things of their own
+
+WantsPeppermint() => pepperBox.Value and pickMystery.Value and indexZone and Zones[indexZone].name = "Subzero"
+
+; Shoots an animal with the mutation when there is one in sight. Returns its rarity, 0 when there is none, or -1 when
+; the scope closed. first = just got to the zone. When it keeps losing one, the hunt goes on without it
+TryPeppermint(id, first) {
+    global pepperShot := false
+    static lost := 0
+    if first
+        lost := 0
+    if lost >= 2 or !WantsPeppermint() or !pxPerCount
+        return 0
+    ; the last picture of the zooming can already show one that is walking out of sight, and a new one shows the rest
+    list := []
+    if lastShot and ScreenKind(lastShot) = "scope"
+        list := Peppermints(lastShot)
+    if !list.Length and first and ScreenKind(Look(id)) = "scope"
+        list := Peppermints(lastShot)
+    if !list.Length
+        return 0
+    if rank := AimPeppermint(id, list) {
+        ; only counted once it is sure that it hit
+        pepperShot := rank > 0
+        return rank
+    }
+    lost += 1
+    return 0
+}
+
+; Pieces of the scope with peppermint colors, in a 2560 x 1369 picture. Each has x, y, w, h and n, how many red spots
+RedThings(shot, top, bottom, reach := 600) {
+    static cell := 35, step := 7
+    s := shot.w / 2560, t := shot.h / 1369, cells := Map(), y := top
+    while y < bottom {
+        half := reach ** 2 - (y - 684) ** 2, half := half > 0 ? Sqrt(half) : 0
+        p := shot.bits + Round(y * t) * shot.w * 4, x := 1280 - Integer(half) // step * step
+        while x < 1280 + half {
+            c := NumGet(p + Round(x * s) * 4, "uint"), r := (c >> 16) & 255
+            if r > 165 {
+                g := (c >> 8) & 255, b := c & 255
+                red := g < 100 and b < 125 and r - b > 75
+                ; the pink glow, but not the floor of Alien Planet, which is more blue than red
+                if red or (r > 215 and g > 85 and g < 195 and b > 130 and r - g > 45 and r >= b and b - g > 8) {
+                    key := (y // cell) * 100 + Floor(x / cell)
+                    if !cells.Has(key)
+                        cells[key] := [0, 0]
+                    cells[key][red ? 1 : 2] += 1
+                }
+            }
+            x += step
+        }
+        y += step
+    }
+    list := []
+    for key in [cells*] {
+        if !cells.Has(key) or cells[key][1] + cells[key][2] < 3
+            continue
+        todo := [key], n := 0, pink := 0, sx := 0, sy := 0, x0 := 9999, x1 := 0, y0 := 9999, y1 := 0
+        while todo.Length {
+            k := todo.Pop()
+            if !cells.Has(k) or cells[k][1] + cells[k][2] < 3
+                continue
+            v := cells.Delete(k), cx := Mod(k, 100), cy := k // 100
+            ; the red parts are the body, the glow goes all around it
+            n += v[1], pink += v[2], sx += v[1] * cx, sy += v[1] * cy
+            x0 := Min(x0, cx), x1 := Max(x1, cx), y0 := Min(y0, cy), y1 := Max(y1, cy)
+            for d in [-101, -100, -99, -1, 1, 99, 100, 101]
+                todo.Push(k + d)
+        }
+        x := n ? sx / n : (x0 + x1) / 2, y := n ? sy / n : (y0 + y1) / 2
+        list.Push({ left: x0 * cell, top: y0 * cell, x: (x + 0.5) * cell, y: (y + 0.5) * cell, w: (x1 - x0 + 1) * cell, h: (y1 - y0 + 1) * cell, n: n, pink: pink })
+    }
+    return list
+}
+
+; The animals on the ground with the mutation, the most red one first. A present is just as red, and pale pink when it
+; blinks, but it has a yellow bow and ribbon, and the peppermint is only red and white
+Peppermints(shot) {
+    list := [], drawn := [], box := "", bits := shot.bits, s := shot.w / 2560, t := shot.h / 1369
+    for q in RedThings(shot, 560, 1270) {
+        if q.n < 18 or q.w > 900
+            continue
+        if box = ""
+            box := FindPresent(shot)
+        ; how much yellow there is in and right above it
+        q.gold := 0, y := q.top - 35
+        while y < q.top + q.h {
+            x := q.left
+            while x < q.left + q.w {
+                c := NumGet(bits + (Round(y * t) * shot.w + Round(x * s)) * 4, "uint"), red := (c >> 16) & 255, green := (c >> 8) & 255
+                q.gold += red > 200 and green > 150 and red - green < 90 and green - (c & 255) > 55
+                x += 7
+            }
+            y += 7
+        }
+        q.box := box and box.x + box.w / 2 > q.left - 20 and box.x - box.w / 2 < q.left + q.w + 20 and box.y + box.h / 2 > q.top - 20 and box.y - box.h / 2 < q.top + q.h + 20
+        q.bad := q.gold > (q.n + q.pink) * (q.box ? GoldShare / 2 : GoldShare)
+        drawn.Push(["box", q.left, q.top, q.w, q.h, q.bad ? "Present" : "Peppermint", q.bad ? 0x8A8F99 : 0xFF7AA8])
+        if q.bad
+            continue
+        at := 1
+        while at <= list.Length and list[at].n >= q.n
+            at += 1
+        list.InsertAt(at, q)
+    }
+    Esp("things", 700, drawn, true)
+    return list
+}
+
+; Goes to them one by one until a word shows. A mystery one is shot at once, otherwise the best one is.
+; Returns its rarity, 0 when it lost them, or -1 when the scope closed
+AimPeppermint(id, list) {
+    Say("Peppermint! Aiming...")
+    best := 0, baseX := viewX * pxPerCount, baseY := viewY * pxPerCount, spots := []
+    for q in list {
+        if A_Index > 4
+            break
+        spots.Push({ x: q.x + baseX, y: q.y + baseY })
+    }
+    ; with only one there is nothing to choose
+    for spot in spots {
+        rank := FollowRed(id, spot, spots.Length > 1)
+        if rank
+            return rank
+        if spot.HasProp("rank") and (!best or spot.rank > best.rank)
+            best := spot
+    }
+    return best ? FollowRed(id, best, false) : 0
+}
+
+; Keeps the scope on one red thing. x and y are where it is in the field. only = shoot it when it is a mystery one,
+; otherwise just remember its rarity
+FollowRed(id, spot, only) {
+    start := A_TickCount, lastX := 0, lastAt := 0, speed := 0, missed := 0, looks := 0
+    while A_TickCount - start < 1800 {
+        MoveMouseBy(Round((spot.x + speed * 90 - 1280) / pxPerCount) - viewX, Round((spot.y - 684) / pxPerCount) - viewY, id)
+        Pause2(SettleTime, id)
+        at := A_TickCount, shot := Look(id)
+        if ScreenKind(shot) != "scope" {
+            if !InScope(id)
+                return -1
+            continue
+        }
+        x := viewX * pxPerCount, y := viewY * pxPerCount, near := 0
+        for q in Peppermints(shot)
+            if (q.far := Abs(q.x + x - spot.x) + Abs(q.y + y - spot.y)) < 330 and (!near or q.far < near.far)
+                near := q
+        if !near {
+            if (missed += 1) > 5
+                break
+            continue
+        }
+        missed := 0, looks += 1
+        if lastAt
+            speed := Max(-0.35, Min(0.35, (near.x + x - lastX) / Max(60, at - lastAt))) * 0.6 + speed * 0.4
+        spot.x := lastX := near.x + x, spot.y := near.y + y, lastAt := at
+        label := FindLabel(shot)
+        ; the game shoots the animal whose word shows, so that word has to be the one above the red
+        if label and Abs(label.x * 2560 / shot.w - near.x) <= Max(70, near.w * 0.4) and Abs(near.x - 1280) <= Max(60, near.w * 0.4) {
+            spot.rank := label.rank
+            if only and label.rank <= rankBoxes.Length
+                return 0
+            FireAt(id, shot, label, "Fired at a peppermint " RankNames[label.rank] ", " Round(near.x - 1280) " pixels off, " near.n " red, after " (A_TickCount - start) " ms")
+            return label.rank
+        }
+        ; no word: look a bit lower and higher on it
+        if looks > 2
+            spot.y += [0, 25, -25][Mod(looks, 3) + 1]
+    }
+    LogRun("Lost the peppermint (" looks " looks)")
+    SaveLost(1)
+    return 0
 }
 
 ; ---------- RECORDER ----------

@@ -24,6 +24,7 @@ You can also have it:
 - go for rare spawns: when the game announces one, any macro can stop, hunt it and then go on. You pick which macros and which rarities
 - go for Christmas presents while it hunts: turn it on on the **Event** page and pick which macros may do it
 - use a Lucky Snipe on those, and turn it off again afterwards
+- shoot peppermint animals first in Mystery hunt, in the Subzero area. This one is on the **Event** page too
 - send its log, rare spawns and a picture of the catch to your Discord, and mention a user or role for each rarity
 - draw boxes around whatever it sees and aims at, which is fun to watch (that's Advanced mode)
 
