@@ -10,7 +10,7 @@
 ;  Macros only look and click while Roblox is the active window.
 ; ============================================================
 
-Version := "1.7.2"     ; must be the same as the release on GitHub, or the update banner never goes away
+Version := "1.7.3"     ; must be the same as the release on GitHub, or the update banner never goes away
 
 ; Opened from inside the zip, Windows only takes this one file out of it, and nothing works without the others
 if !FileExist(A_ScriptDir "\animals.txt") {
@@ -50,6 +50,7 @@ RangeCircle := 0.061   ; how big the circle of your shooting range is: from its 
 RangeAlong := 0.117    ; only if it cannot see that circle: it is about this far back from where you appear, away from the sell stand
 RangeAside := 0.036    ; and this far toward the line, both as part of the length of the line
 KnobLow    := 840      ; top of the red zoom knob when zoomed out, in a 1369 high window
+KnobEnd    := -0.0645  ; the zoom goes on below KnobLow, to here. Only there it stands in the first zone
 KnobHigh   := 429      ; and at max range
 
 RecordEvery := 500     ; ms between pictures while recording a hunt
@@ -88,7 +89,7 @@ logSpot := ""
 espGui := 0            ; the see-through window that Advanced mode draws on
 espSpot := ""
 rangeSeen := 0         ; when it was last in the shooting range, for Advanced mode
-zoomSeen := { at: 0, zoom: -1 }    ; the zoom as last read, for Advanced mode
+zoomSeen := { at: 0, zoom: -1, raw: -1 }    ; the zoom as last read, for Advanced mode
 espList := Map()       ; what it draws, by kind
 nowSees := ""          ; which screen the macro thinks it is on
 phase := ""            ; what the hunt is doing now
@@ -106,6 +107,7 @@ runId := 0
 hunts := 0
 presents := 0          ; presents it got
 presentNot := 0        ; the one it could not find, so it does not keep trying
+presentWait := 0       ; how long it waited for animals next to this present, in ms
 sinceEquip := 0        ; shots since the best animals were last equipped
 equipFails := 0
 sinceSell := 0         ; shots since the backpack was last sold
@@ -1705,6 +1707,10 @@ TrySpawn(id) {
     global spawn, chased, chaseZone, zone, zoneFloor
     if !spawn
         return SeesPresent() ? TryPresent(id) : 0
+    ; the scope can be closed, when an animal took a shot at a present. Zooming would only walk around then. The
+    ; spawn is kept, so it goes for it in the next round
+    if !InScope(id)
+        return -1
     rare := spawn, spawn := 0, name := SpawnName(rare)
     ; the minute starts once, also when it comes back after a miss
     if rare.end ? A_TickCount >= rare.end : A_TickCount - rare.at > 90000 {
@@ -1737,6 +1743,10 @@ TrySpawn(id) {
         if got > 0
             chased := rare
         return got
+    }
+    if !InScope(id) {
+        spawn := spawn || rare
+        return -1
     }
     Say("Did not find the " name ". Going on")
     if !LuckyOff(id)
@@ -7166,7 +7176,8 @@ ScopeZoom(shot) {
         }
         if most >= look[3] {
             zoomSeen.at := A_TickCount
-            return zoomSeen.zoom := Max(0, Min(1, (KnobLow - sum / n + 37) / (KnobLow - KnobHigh)))
+            zoomSeen.raw := (KnobLow - sum / n + 37) / (KnobLow - KnobHigh)
+            return zoomSeen.zoom := Max(0, Min(1, zoomSeen.raw))
         }
     }
     zoomSeen.at := A_TickCount, zoomSeen.zoom := -1
@@ -7235,6 +7246,11 @@ GoToIndexZone(id) {
     }
     if !pxPerCount
         Calibrate(id)
+    ; first the present, not back to the zone and then to the present
+    if zone and pxPerCount and !spawn and SeesPresent() {
+        TryPresent(id)
+        return true
+    }
     ZoomToZone(id, indexZone)
     return true
 }
@@ -7319,6 +7335,9 @@ ZoomTo(id, target) {
         ; after a step it already looked
         now := after >= 0 ? after : SteadyZoom(id, &name), after := -1
         if now < 0 {
+            ; outside the scope these keys walk
+            if !InScope(id)
+                return false
             ; the bar is covered, but holding W long enough always gets to the end
             if toEnd {
                 ZoomStep(id, true, name = target ? 400 : 1700, false)
@@ -7348,6 +7367,11 @@ ZoomTo(id, target) {
         sure := name = target or (sure and !name)
         if target = 1 ? now < 0.006 : !toEnd and (name = target or !name) and (Abs(now - goal) < 0.003 or (spot >= target - (sure ? 0.32 : 0) and spot <= target + (sure ? 0.42 : 0.35))) {
             shot := Look(id)
+            ; what counts as 0 is already in the second zone
+            if target = 1 and borders < 4 and zoomSeen.raw > KnobEnd + 0.01 {
+                borders += 1, ZoomStep(id, false, 250, false), after := SteadyZoom(id, &name)
+                continue
+            }
             if target = 1 or borders >= 4 or !(BorderBelow(shot) or StillBefore(shot, target, spot)) {
                 zoneFloor := KnownFloor(target) || FarFloors.Get(target, 0) || MeasureFloor(shot, target)
                 return true
@@ -8090,7 +8114,9 @@ FloorUnder(shot, label, &another := false) {
 AimThing(id, rank, label, seenAt, atX, atY) {
     global shotColors, aimedAt
     static ClickDelay := 45
-    start := A_TickCount, speed := 0, tries := 0, missed := 0, blind := 0, high := 0, windows := 0, closed := 0
+    start := A_TickCount, speed := 0, tries := 0, missed := 0, blind := 0, high := 0, windows := 0, closed := 0, named := start, lostName := false
+    ; in the mystery hunt any animal will do, so be quick
+    quick := pickMystery.Value and !chaseZone
     ; positions in the field, whatever way the scope points. seen = when it was there
     x := atX, y := atY, lastAt := seenAt, track := []
     ; the word only shows with the crosshair on the animal, so it is at least this wide to each side of its middle
@@ -8101,7 +8127,7 @@ AimThing(id, rank, label, seenAt, atX, atY) {
             if popupAt != closed and (windows += 1) > 3
                 break
             closed := popupAt
-            track := [], speed := 0, tries := 0, missed := 0, blind := 0, seenAt := 0, onIt := 0, lastAt := A_TickCount, start := A_TickCount
+            track := [], speed := 0, tries := 0, missed := 0, blind := 0, seenAt := 0, onIt := 0, lastAt := A_TickCount, start := A_TickCount, named := start
             continue
         }
         if ScreenKind(shot) != "scope"
@@ -8111,12 +8137,23 @@ AimThing(id, rank, label, seenAt, atX, atY) {
         ; another animal got in front. The mystery hunt takes that one just as well
         if label and label.rank != rank and (chaseZone or !pickMystery.Value)
             label := 0
+        ; an animal shows its word again and again. Without it this is something else, like the sign on the wall at the
+        ; end of the farm. In the mystery hunt any other animal is just as good, so look for one again
+        if label
+            named := at
+        else if quick and at - named > 700 {
+            lostName := true
+            break
+        }
         guessX := x + speed * Min(500, at - lastAt)
         ; lost for a moment: it may have turned around, so look wider from where it was
         thing := missed < 3 ? NearThing(shot, guessX - baseX, y - baseY, high ? 90 : 120, high, label) : NearThing(shot, x - baseX, y - baseY, 200, high, label)
         ; trees and rocks can have the colors of an animal. The word is always right above the middle of it,
         ; so a thing somewhere else is not the animal, and without the word it must be right where it should be by now
         if thing and (thing.w > 200 or (label ? Abs(thing.x - label.x / s) > 30 or Abs(thing.top - label.y * 1369 / shot.h - 14) > 45 : Abs(thing.x - guessX + baseX) > 45))
+            thing := 0
+        ; without its word it does not suddenly go up or down
+        if quick and thing and !label and Abs(thing.top + thing.h * 0.45 - y + baseY) > 70
             thing := 0
         ; the crosshair was on this thing without a label, so it is not the animal
         if label
@@ -8127,7 +8164,8 @@ AimThing(id, rank, label, seenAt, atX, atY) {
             if (missed += 1) > 8
                 break
             ; what moves close to where it was is most likely the same animal
-            if (missed = 1 or missed = 5) and moving := MovingThings(id, &shot) {
+            ; not when any animal will do, as falling snow moves too
+            if !quick and (missed = 1 or missed = 5) and moving := MovingThings(id, &shot) {
                 best := 0, baseX := viewX * pxPerCount - 1280, baseY := viewY * pxPerCount - 684
                 for q in moving
                     if (far := Abs(q.x + baseX - guessX) + Abs(q.y + baseY - y)) < 260 and (!best or far < best.far)
@@ -8166,6 +8204,9 @@ AimThing(id, rank, label, seenAt, atX, atY) {
         if label and label.rank = rank {
             onIt := Max(onIt, Abs(label.x / s - 1280))
             sure := (tries >= 2 or known) and Abs(label.x / s - 1280 + speed * (A_TickCount - at + ClickDelay)) <= Min(90, onIt * 0.85)
+            ; the game shoots the animal whose word shows
+            if quick and Abs(label.x / s - 1280) <= 90
+                sure := true
         }
         ; a fast one is hard to get right in the middle, so after a while a bit off is fine too
         wide := A_TickCount - start > 500 ? 0.32 : 0.2
@@ -8190,7 +8231,7 @@ AimThing(id, rank, label, seenAt, atX, atY) {
         ; a picture taken too soon still shows the old view
         Pause2(SettleTime + 15, id)
     }
-    LogRun("Lost it while aiming (" (blind > 6 ? "no label on it" : missed > 8 ? "walked away" : "took too long") ", " tries " looks)")
+    LogRun("Lost it while aiming (" (lostName ? "its word is gone" : blind > 6 ? "no label on it" : missed > 8 ? "walked away" : "took too long") ", " tries " looks)")
     SaveLost(rank)
     return false
 }
@@ -8369,7 +8410,8 @@ LookForIndex(id, turn, top := "", still := false, wide := 0) {
         if turn < 6 and OnOtherFloor(shot, label)
             return 0
         LogRun("Going for the first one: " RankNames[rank])
-        if SureShot(shot, label) or Abs(label.x / s - 1280) + 30 <= Min(200, wide) * 0.45 {
+        ; the game shoots the animal whose word shows, also when the crosshair is a bit beside it
+        if Abs(label.x / s - 1280) <= 90 or SureShot(shot, label) or Abs(label.x / s - 1280) + 30 <= Min(200, wide) * 0.45 {
             FireAt(id, shot, label, "Fired at once, " Round(label.x / s - 1280) " pixels off")
             return rank
         }
@@ -8485,7 +8527,6 @@ SaveJpeg(shot, path) {
 ; While a present is out there, the game shows a small one next to the zoom bar, as high as the knob is when you look
 ; at it. Returns where that is on the bar: 0 = zoomed out, 1 = max range, -1 = there is none
 PresentMark(shot) {
-    static behindAt := 0
     most := 0, best := 0, rows := []
     y := 400
     while y < 940 {
@@ -8521,13 +8562,8 @@ PresentMark(shot) {
     bar := BarPlace(shot), kx := bar.k * 2560 / shot.w, ky := bar.k * 1369 / shot.h
     Esp("mark", 900, [["box", bar.x * 2560 / shot.w + 40 * kx, bar.y * 1369 / shot.h + (396 + 4 * sum / n - 32 - 999.5) * ky, 74 * kx, 64 * ky, "Present", 0x47E557]])
     mark := (KnobLow + 37 - (396 + 4 * sum / n)) / (KnobLow - KnobHigh)
-    ; one this close is behind the scope, also when it is zoomed all the way out. One at -0.03 is just in view
-    if mark < -0.038 {
-        if !behindAt or A_TickCount - behindAt > 45000
-            behindAt := A_TickCount, LogRun("There is a present, but it is behind the scope")
-        return -1
-    }
-    return Max(0, Min(1, mark))
+    ; below 0 for one close to the line
+    return Max(-0.08, Min(1, mark))
 }
 
 ; It blinks: its red and yellow get paler every second
@@ -8691,7 +8727,7 @@ WantsPresents() => pickPresents.Value or (presentBox.Value and presentMacros.Has
 ; Is there one in the last picture that it can get to?
 SeesPresent() {
     global presentNot
-    if !WantsPresents() or !lastShot or nowSees != "scope" or (mark := PresentMark(lastShot)) < 0
+    if !WantsPresents() or !lastShot or nowSees != "scope" or (mark := PresentMark(lastShot)) < -0.5
         return false
     ; it did not find this one a moment ago
     if presentNot and A_TickCount < presentNot.until and Abs(presentNot.mark - mark) < 0.02
@@ -8738,7 +8774,7 @@ TryPresent(id) {
 
 ; Zooms to it, looks for it, shoots it and waits until it is open. 1 = got it, 0 = did not, -1 = out of the scope
 GetPresent(id, mark) {
-    global presents, phase
+    global presents, phase, hunts, sinceEquip, sinceSell, indexCheck, presentWait := 0
     phase := "Going for a present", zoomed := false
     Say(phase "...")
     ViewTo(0, 0, id)
@@ -8776,8 +8812,14 @@ GetPresent(id, mark) {
                 LogRun("Shot at the present, but nothing happened")
                 continue
             }
-            if !FinishPresent(id)
+            if !FinishPresent(id) {
+                ; that is a normal catch
+                hunts += 1, indexCheck := indexCheck or FillsMystery()
+                if !pickPresents.Value
+                    sinceEquip += 1, sinceSell += 1
+                Say("An animal took the shot. Total shots: " hunts)
                 return -1
+            }
             presents += 1
             Say("Got a present. Total presents: " presents)
             return 1
@@ -8792,16 +8834,24 @@ GetPresent(id, mark) {
 
 ; Puts the crosshair on it and shoots. Not while an animal walks in front of it
 ; Is there a word of an animal near the crosshair? It does not matter which one
-AnyLabel(shot) => LetterLines(shot, shot.w // 2 - 230, shot.h // 2 - 190, 460, 230, 1).Length > 0
+AnyLabel(shot) {
+    ; a word is never higher than 22, but things in the farm that look like letters can be
+    for line in LetterLines(shot, shot.w // 2 - 230, shot.h // 2 - 190, 460, 230, 1)
+        if line.y1 - line.y0 <= 24
+            return true
+    return false
+}
 
 AimPresent(id) {
-    start := A_TickCount, lost := 0, wait := 0
+    global presentWait
+    start := A_TickCount, lost := 0, quiet := 0, named := false, aimed := 0
     while A_TickCount - start < 5000 {
-        shot := Look(id)
+        now := A_TickCount, shot := Look(id)
         if ScreenKind(shot) != "scope"
             return false
         if !(p := FindPresent(shot)) {
-            if (lost += 1) > 4
+            ; it was right here, so an animal is swimming or walking past it. Looking around takes longer than waiting
+            if (lost += 1) > 4 and !(aimed and now - aimed < 1500)
                 return false
             Pause2(60, id)
             continue
@@ -8814,10 +8864,17 @@ AimPresent(id) {
             continue
         }
         ; while an animal's word is anywhere near the crosshair the game shoots that animal, also when it stands next to
-        ; the present. Most walk on, so wait a bit
-        if AnyLabel(shot) and (!wait or A_TickCount - wait < 3000) {
-            wait := wait || A_TickCount
-            Pause2(60, id)
+        ; the present. Most walk on, so wait a bit. Not long, as a hit animal counts too and the present is still there
+        ; Its word comes and goes, so it has to be gone for a moment
+        aimed := now
+        if AnyLabel(shot)
+            quiet := 0, named := true
+        else if !quiet
+            quiet := now
+        if presentWait < 1500 and (!quiet or A_TickCount - quiet < (named ? 350 : 250)) {
+            Pause2(quiet ? 30 : 60, id)
+            ; this counts for the whole present, and not as time it could not aim
+            presentWait += A_TickCount - now, start += A_TickCount - now
             continue
         }
         Check(id)
@@ -8861,12 +8918,15 @@ FinishPresent(id) {
 }
 
 ; Zooms until the knob is this far on the bar
+; The zoom like SteadyBar, but it goes on below 0. -1 when the bar cannot be read
+BarBelow(id) => (now := SteadyBar(id)) = 0 ? Max(-0.08, Min(0, zoomSeen.raw)) : now
+
 ZoomToMark(id, goal) {
     static speed := 0.00065
-    goal := Max(0, Min(1, goal)), idle := 0, wheel := false
-    now := SteadyBar(id)
+    goal := Max(KnobEnd + 0.004, Min(1, goal)), idle := 0, wheel := false
+    now := BarBelow(id)
     loop 16 {
-        if now < 0 {
+        if now < -0.5 {
             LogRun("Cannot read the zoom bar in a window of " lastShot.w " x " lastShot.h)
             return false
         }
@@ -8875,8 +8935,8 @@ ZoomToMark(id, goal) {
             return true
         hold := Max(15, Min(1600, Round(Abs(gap) / speed * 0.95) - 18)) * (idle + 1)
         ZoomStep(id, gap > 0, hold, wheel)
-        after := SteadyBar(id), moved := Abs(after - now)
-        if after >= 0 and !wheel and hold >= 150 and moved > 0.05
+        after := BarBelow(id), moved := Abs(after - now)
+        if after > -0.5 and !wheel and hold >= 150 and moved > 0.05
             speed := Max(0.0003, Min(0.002, moved / hold))
         idle := moved < 0.003 ? idle + 1 : 0
         if idle >= 3
@@ -8885,7 +8945,7 @@ ZoomToMark(id, goal) {
             break
         now := after
     }
-    return now >= 0 and Abs(goal - now) < 0.02
+    return now > -0.5 and Abs(goal - now) < 0.02
 }
 
 SteadyBar(id) {
