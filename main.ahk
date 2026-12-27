@@ -10,7 +10,7 @@
 ;  Macros only look and click while Roblox is the active window.
 ; ============================================================
 
-Version := "1.7.6"     ; must be the same as the release on GitHub, or the update banner never goes away
+Version := "1.7.7"     ; must be the same as the release on GitHub, or the update banner never goes away
 
 ; Opened from inside the zip, Windows only takes this one file out of it, and nothing works without the others
 if !FileExist(A_ScriptDir "\animals.txt") {
@@ -1590,6 +1590,8 @@ ReadSpawns(shot) {
                     texts.Push(ReadPixels(shot, x + Max(0, line.x0 - Round(60 * s)), top, Min(w, line.x1 - line.x0 + Round(120 * s)), line.y1 - line.y0 + Round(16 * s), h < 900 ? 2 : 1, ink))
                     found := ParseSpawn(texts)
                 }
+            if !found or found.animal = "" or found.rank = rankBoxes.Length
+                found := GoldSpawn(shot, x + line.x0, y + line.y0, line.x1 - line.x0, line.y1 - line.y0, s, found)
             if found
                 list.Push(found)
         }
@@ -1601,6 +1603,42 @@ ReadSpawns(shot) {
 
 SpawnInk(c) => 255 - Max(0, Min(255, Round((Min((c >> 16) & 255, (c >> 8) & 255, c & 255) - 40) * 1.5)))    ; also keeps the pale colored words
 ColorInk(c) => Brightest(c) >= 140 and !IsSky(c) ? 0 : 255
+
+GoldInk(c) => IsGold(c) ? 0 : 255
+
+; The gold of the word Infinite, also where the dark band goes through it
+IsGold(c) {
+    r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+    return r >= 60 and r > g and g > b and r - b >= r * 0.5 and g >= r * 0.5 and g <= r * 0.9
+}
+
+; An Infinite one is written in gold, and a dark band and a white shine go through its letters. That is too much for
+; the other ways to read it, but nothing else that gets announced has this color
+GoldSpawn(shot, x, y, w, h, s, found) {
+    top := Round(y - 6 * s), high := Round(h + 12 * s), left := Max(0, Round(x - 6 * s)), wide := Round(w * 0.62)
+    if top < 0 or left + wide >= shot.w or top + high >= shot.h
+        return found
+    ; how many columns have gold in them, over the place of the rarity and the name
+    n := 0
+    loop wide {
+        px := left + A_Index - 1, m := 0
+        loop high
+            m += IsGold(Pixel(shot.bits, shot.w, shot.h, px, top + A_Index - 1))
+        n += m >= 3 * s
+    }
+    if n < w * 0.15
+        return found
+    text := ReadPixels(shot, left, top, wide, high, 2, GoldInk)
+    ; the color says which rarity it is, so only the name has to fit
+    if (gold := ParseSpawn(["AN" RankNames[rankBoxes.Length] text "ISSPAWNING"])) and gold.animal != ""
+        return gold
+    ; not readable, but it is an announcement, and only an Infinite one has this much gold
+    if found and found.animal = "" and !found.rank {
+        gold := ParseSpawn(["AN" RankNames[rankBoxes.Length] "ISSPAWNINGIN" RegExReplace(Zones[found.zone].name, "[^A-Za-z]")])
+        return gold ? gold : found
+    }
+    return found
+}
 
 ; Letters that stand next to each other on one line, for every line long enough to be an announcement
 LongLines(letters, s) {
