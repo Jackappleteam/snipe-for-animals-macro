@@ -10,7 +10,7 @@
 ;  Macros only look and click while Roblox is the active window.
 ; ============================================================
 
-Version := "1.7.7"     ; must be the same as the release on GitHub, or the update banner never goes away
+Version := "1.7.8"     ; must be the same as the release on GitHub, or the update banner never goes away
 
 ; Opened from inside the zip, Windows only takes this one file out of it, and nothing works without the others
 if !FileExist(A_ScriptDir "\animals.txt") {
@@ -40,9 +40,6 @@ SweepStep  := 70       ; pixels between looks
 SweepRows  := [60, 150, 240, 330] ; how far down to look, in pixels: far first, then nearer
 SettleTime := 60       ; ms to wait after moving the scope
 AimBelow   := 60       ; pixels below the label to aim at
-GoldShare  := 0.3      ; a red thing with more yellow than this is a present, not a peppermint animal
-SantaBeat  := 29150    ; ms between two gift bombs of Santa in Subzero. Every server has its own moment, so it learns that
-SantaWait  := 4000     ; mystery hunt: wait for the gift bomb when it comes within this many ms, instead of shooting an animal without it
 LookLower  := 90       ; how much lower to look while the scope zooms in for the mystery hunt, in pixels
 PlaceId    := "134649509355224"    ; Snipe for Animals, to join it again
 RejoinWait := [5, 15, 30, 60, 120, 300, 600, 600, 900, 900]    ; seconds to wait before each try to join again
@@ -64,7 +61,7 @@ RecordRuns  := 3       ; recorded runs to keep, older ones are deleted
 ; Places it must never click, as fractions of the window: left, top, right, bottom
 NoClickZones := [
     [0.82, 0.00, 1.00, 0.21],   ; Lucky Snipe (Robux)
-    [0.86, 0.40, 1.00, 0.60],   ; Xmas Pass and pets
+    [0.86, 0.40, 1.00, 0.60],   ; Pets and the pass
     [0.84, 0.72, 1.00, 1.00],   ; x2 Range (Robux)
     [0.00, 0.24, 0.07, 0.63],   ; Deal, Shop, Index
     [0.40, 0.84, 0.60, 1.00]    ; Leave
@@ -108,19 +105,6 @@ aimedAt := 0           ; when it last aimed at an animal
 popupAt := 0           ; when a window that got in the way was last closed
 runId := 0
 hunts := 0
-presents := 0          ; presents it got
-peppers := 0           ; peppermint animals it hit
-pepperShot := false    ; the last shot was at one
-santa := 0             ; between which two moments a gift bomb fell, or 0 when it does not know yet
-santaSeen := []        ; when it saw Santa in the sky, far enough to be almost at Subzero
-santaNear := 0         ; when it last saw him that far, on the way to Subzero
-santaNone := 0         ; when it last looked at Subzero without a peppermint animal in sight
-santaSaw := 0          ; and when with one
-santaOdd := 0          ; times in a row that one came at another moment than it thought
-santaMiss := 0         ; times in a row that it waited for nothing
-presentLater := false  ; peppermint animals go first, so it leaves presents alone until it looked in Subzero
-presentNot := 0        ; the one it could not find, so it does not keep trying
-presentWait := 0       ; how long it waited for animals next to this present, in ms
 sinceEquip := 0        ; shots since the best animals were last equipped
 equipFails := 0
 sinceSell := 0         ; shots since the backpack was last sold
@@ -209,24 +193,22 @@ ui.MarginX := 0, ui.MarginY := 0
 ui.SetFont("s10", "Segoe UI")
 
 ; --- left bar
-navMacro := MenuPart("nav", "all", 14, 154, 162, 32, "Macro", { under: "side", click: (*) => ShowPage("macro") })
-navRare := MenuPart("nav", "all", 14, 188, 162, 32, "Rare spawns", { under: "side", click: (*) => ShowPage("rare") })
-navEvent := MenuPart("nav", "all", 14, 222, 162, 32, "Event", { under: "side", click: (*) => ShowPage("event") })
-navDiscord := MenuPart("nav", "all", 14, 256, 162, 32, "Discord", { under: "side", click: (*) => ShowPage("discord") })
-navSettings := MenuPart("nav", "all", 14, 290, 162, 32, "Settings", { under: "side", click: (*) => ShowPage("settings") })
+navMacro := MenuPart("nav", "all", 14, 158, 162, 38, "Macro", { under: "side", click: (*) => ShowPage("macro") })
+navRare := MenuPart("nav", "all", 14, 200, 162, 38, "Rare spawns", { under: "side", click: (*) => ShowPage("rare") })
+navDiscord := MenuPart("nav", "all", 14, 242, 162, 38, "Discord", { under: "side", click: (*) => ShowPage("discord") })
+navSettings := MenuPart("nav", "all", 14, 284, 162, 38, "Settings", { under: "side", click: (*) => ShowPage("settings") })
 startBtn := MenuPart("button", "all", 14, 334, 162, 46, "Start (F7)", { under: "side", main: true, click: (*) => StartMacro() })
 stopBtn := MenuPart("button", "all", 14, 388, 162, 40, "Stop (F7)", { under: "side", click: (*) => StopAll() })
 stopBtn.Enabled := false
 status := MenuPart("text", "all", 220, 396, 530, 56, "Ready", { size: 13 })
 
 ; --- macro page
-pickHunt := MenuPart("mode", "macro", 206, 16, 112, 64, "Hunt animals", { under: "bg", note: "Shoots the rarest", click: (*) => PickMacro(pickHunt) })
-pickIndex := MenuPart("mode", "macro", 322, 16, 98, 64, "Index hunt", { under: "bg", note: "Fills your index", click: (*) => PickMacro(pickIndex) })
-pickMystery := MenuPart("mode", "macro", 424, 16, 110, 64, "Mystery hunt", { under: "bg", note: "Area or index", click: (*) => PickMacro(pickMystery) })
-pickRange := MenuPart("mode", "macro", 538, 16, 130, 64, "Shooting range", { under: "bg", note: "Clicks purple x2", click: (*) => PickMacro(pickRange) })
-pickPresents := MenuPart("mode", "macro", 672, 16, 92, 64, "Events", { under: "bg", note: "Christmas", click: (*) => PickMacro(pickPresents) })
+pickHunt := MenuPart("mode", "macro", 206, 16, 135, 64, "Hunt animals", { under: "bg", note: "Shoots the rarest", click: (*) => PickMacro(pickHunt) })
+pickIndex := MenuPart("mode", "macro", 347, 16, 120, 64, "Index hunt", { under: "bg", note: "Fills your index", click: (*) => PickMacro(pickIndex) })
+pickMystery := MenuPart("mode", "macro", 473, 16, 138, 64, "Mystery hunt", { under: "bg", note: "One area or index", click: (*) => PickMacro(pickMystery) })
+pickRange := MenuPart("mode", "macro", 617, 16, 147, 64, "Shooting range", { under: "bg", note: "Clicks purple x2", click: (*) => PickMacro(pickRange) })
 ; the mode you picked last time, so it is still picked after F8 or an update
-picks := Map("Hunt", pickHunt, "Index", pickIndex, "Mystery", pickMystery, "Range", pickRange, "Presents", pickPresents)
+picks := Map("Hunt", pickHunt, "Index", pickIndex, "Mystery", pickMystery, "Range", pickRange)
 picks.Get(IniRead(SettingsFile, "Menu", "Mode", "Hunt"), pickHunt).Value := 1
 allBtn := MenuPart("button", "rarity", 622, 100, 60, 28, "All", { size: 12, click: (*) => SetAllRanks(1) })
 noneBtn := MenuPart("button", "rarity", 690, 100, 60, 28, "None", { size: 12, click: (*) => SetAllRanks(0) })
@@ -258,12 +240,6 @@ styleFarm := MenuPart("area", "mystery", 326, 98, 210, 29, "Farm one area", { cl
 styleFill := MenuPart("area", "mystery", 542, 98, 210, 29, "Fill the mystery index", { click: PickStyle })
 styleFill.val := IniRead(SettingsFile, "Mystery", "Style", "farm") = "index", styleFarm.val := !styleFill.val
 mysteryInfo := MenuPart("text", "fill", 220, 316, 196, 52, "Press Start to read it", { size: 13 })
-; the three styles of the Events macro
-stylePresents := MenuPart("area", "events", 326, 98, 138, 29, "Presents", { click: PickEventStyle })
-stylePepper := MenuPart("area", "events", 470, 98, 138, 29, "Peppermint", { click: PickEventStyle })
-styleBoth := MenuPart("area", "events", 614, 98, 138, 29, "Both", { click: PickEventStyle })
-stylePepper.val := IniRead(SettingsFile, "Events", "Style", "Presents") = "Peppermint", styleBoth.val := IniRead(SettingsFile, "Events", "Style", "Presents") = "Both"
-stylePresents.val := !stylePepper.val and !styleBoth.val
 ; the areas of the mystery hunt
 areaBtns := []
 for i, z in Zones {
@@ -305,10 +281,9 @@ respawnBox.Value := IniRead(SettingsFile, "Hunt", "Respawn", 1)
 
 ; --- rare spawns page
 rareMacros := Map()
-for name, place in Map("Hunt", [220, 107], "Index", [329, 96], "Mystery", [427, 107], "Range", [536, 128], "Presents", [666, 84]) {
-    box := MenuPart("check", "rare", place[1], 82, place[2], 34, picks[name].label, { color: [0xF04848, 0xA82020], size: 13, click: Flip })
-    ; the Presents macro only does presents until you tick it
-    box.Value := IniRead(SettingsFile, "RareSpawns", name, name != "Presents")
+for i, name in ["Hunt", "Index", "Mystery", "Range"] {
+    box := MenuPart("check", "rare", 220 + (i - 1) * 134, 82, 128, 34, picks[name].label, { color: [0xF04848, 0xA82020], size: 13, click: Flip })
+    box.Value := IniRead(SettingsFile, "RareSpawns", name, 1)
     rareMacros[name] := box
 }
 ; the game only announces these. Each can use a Lucky Snipe and can mention someone else
@@ -329,21 +304,6 @@ rareInfo := MenuPart("text", "rare", 400, 150, 350, 20, "", { size: 12, dim: tru
 photoBox := MenuPart("switch", "rare", 220, 331, 530, 42, "Send a picture of the catch", { note: "To Discord, when it catches an animal the game announced", click: Flip })
 photoBox.Value := IniRead(SettingsFile, "Discord", "Picture", 1)
 luckyUsed := IniRead(SettingsFile, "LuckySnipe", "LeftOn", 0) = 1
-
-; --- event page
-tabPresents := MenuPart("area", "event", 206, 16, 275, 34, "Presents", { under: "bg", click: PickEvent })
-tabPepper := MenuPart("area", "event", 489, 16, 275, 34, "Peppermint", { under: "bg", click: PickEvent })
-tabPepper.val := IniRead(SettingsFile, "Menu", "EventTab", "Presents") = "Peppermint", tabPresents.val := !tabPepper.val
-pepperBox := MenuPart("switch", "peppermint", 220, 64, 530, 42, "Go for peppermint animals first", { note: "When one is in sight, it goes before any other animal and before presents", click: Flip })
-pepperBox.Value := IniRead(SettingsFile, "Peppermint", "On", 0)
-presentBox := MenuPart("switch", "presents", 220, 64, 530, 42, "Go for presents when seen", { note: "Leaves what it is doing, gets the present and then goes on where it was", click: Flip })
-presentBox.Value := IniRead(SettingsFile, "Presents", "On", 0)
-presentMacros := Map()
-for i, name in ["Hunt", "Index", "Mystery"] {
-    box := MenuPart("check", "presents", 220 + (i - 1) * 134, 120, 128, 34, picks[name].label, { color: [0xF04848, 0xA82020], size: 13, click: Flip })
-    box.Value := IniRead(SettingsFile, "Presents", name, 1)
-    presentMacros[name] := box
-}
 
 ; --- discord page
 ; before it had its own page there was only the log to turn on, and problems were sent as soon as there was a link
@@ -425,10 +385,6 @@ SaveChoices() {
     IniWrite ModeName(), SettingsFile, "Menu", "Mode"
     for name, box in rareMacros
         IniWrite box.Value, SettingsFile, "RareSpawns", name
-    IniWrite presentBox.Value, SettingsFile, "Presents", "On"
-    IniWrite pepperBox.Value, SettingsFile, "Peppermint", "On"
-    for name, box in presentMacros
-        IniWrite box.Value, SettingsFile, "Presents", name
     for rank, box in rareRanks
         IniWrite box.Value, SettingsFile, "RareSpawns", RankNames[rank]
     for rank, box in luckyRanks {
@@ -461,8 +417,7 @@ SetState(newState, message) {
     pickHunt.Enabled := idle
     pickIndex.Enabled := idle
     pickMystery.Enabled := idle
-    pickPresents.Enabled := idle
-    for btn in [styleFarm, styleFill, stylePresents, stylePepper, styleBoth, areaBtns*]
+    for btn in [styleFarm, styleFill, areaBtns*]
         btn.Enabled := idle
     for box in rankBoxes
         box.Enabled := idle
@@ -512,7 +467,7 @@ StartMacro() {
 }
 
 BeginMacro() {
-    global spawn, spawnTold, chased, rareShot, rangeNow, presents, presentNot, viewOff, clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots, unlocked, openFirst, needReset
+    global spawn, spawnTold, chased, rareShot, rangeNow, viewOff, clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots, unlocked, openFirst, needReset
     if pickHunt.Value and !AnyAllowed() {
         status.Text := "Tick at least one rarity first"
         return
@@ -541,16 +496,13 @@ BeginMacro() {
     viewOff := false
     spawn := 0, spawnTold := [], chased := 0, rareShot := 0, rangeNow := 0
     clicks := 0
-    global peppers := 0, pepperShot := false
-    global presentLater := false
-    ForgetSanta()
-    hunts := 0, presents := 0, presentNot := 0, sinceEquip := 0, equipFails := 0, sinceSell := 0, sellFails := 0
+    hunts := 0, sinceEquip := 0, equipFails := 0, sinceSell := 0, sellFails := 0
     runId += 1
     startedAt := A_TickCount
     recDir := "", recFiles := [], recCount := 0, recAt := 0, lastShot := 0, walkSide := ""
     huntWin := WinExist(Roblox)
     ; when it starts inside the scope it has not seen the mystery index yet, so then the area of last time
-    indexZone := FillsMystery() ? ZoneNumber(IniRead(SettingsFile, "Mystery", "Filling", "")) : ForPeppers() ? ZoneNumber("Subzero") : pickMystery.Value ? PickedArea() : 0, indexNeed := [], indexCheck := true, indexDone := Map(), indexShots := 0, unlocked := 0
+    indexZone := FillsMystery() ? ZoneNumber(IniRead(SettingsFile, "Mystery", "Filling", "")) : pickMystery.Value ? PickedArea() : 0, indexNeed := [], indexCheck := true, indexDone := Map(), indexShots := 0, unlocked := 0
     WatchLog(true)
     StayAwake(true)
     ; F8 can have come in by now, with a Reload that could not open the macro again
@@ -558,7 +510,7 @@ BeginMacro() {
         StayAwake(false)
         return
     }
-    SetState("running", open ? "Opening Snipe for Animals..." : pickRange.Value ? "Starting the shooting range..." : pickIndex.Value ? "Starting the index hunt..." : pickMystery.Value ? "Starting the mystery hunt..." : ForBoth() ? "Starting to look for presents and peppermint animals..." : ForPeppers() ? "Starting to look for peppermint animals..." : pickPresents.Value ? "Starting to look for presents..." : "Starting the hunt...")
+    SetState("running", open ? "Opening Snipe for Animals..." : pickRange.Value ? "Starting the shooting range..." : pickIndex.Value ? "Starting the index hunt..." : pickMystery.Value ? "Starting the mystery hunt..." : "Starting the hunt...")
     if covered
         AddLog("Menu minimized. F7 stops the macro")
     SetTimer Hunt, -400
@@ -583,7 +535,7 @@ StopAll(message := "") {
 }
 
 ; What the macro has done so far
-Tally() => pickRange.Value ? "x2 clicked: " clicks : ForBoth() ? "Presents: " presents ", peppermints: " peppers (hunts > peppers ? ", shots: " hunts : "") : ForPeppers() ? "Peppermints: " peppers (hunts > peppers ? ", shots: " hunts : "") : pickPresents.Value ? "Presents: " presents (hunts ? ", shots: " hunts : "") : "Shots: " hunts (presents ? ", presents: " presents : "") (peppers or (pepperBox.Value and pickMystery.Value) ? ", peppermints: " peppers : "")
+Tally() => pickRange.Value ? "x2 clicked: " clicks : "Shots: " hunts
 
 ; F8: while a macro runs or starts, it lets go of everything and opens the macro again, so the menu
 ; is ready. With nothing running it closes the macro
@@ -849,21 +801,12 @@ DrawBackdrop() {
         art.Write("Lucky Snipe", 336, 172, 80, 18, 12, c.dim), art.Write("Own mention", 420, 172, 300, 18, 12, c.dim)
         for rank in rareRanks
             art.Box(420, 194 + (rank - 11) * 33, 160, 29, 8, c.field), art.Box(590, 194 + (rank - 11) * 33, 160, 29, 8, c.field)
-    } else if page = "event" {
-        art.Box(206, 60, 558, 106, 10, c.card), art.Box(206, 176, 558, 198, 10, c.card)
-        art.Write(tabPepper.val ? "Peppermint animals" : "Christmas presents", 220, 186, 500, 24, 14, c.text, true)
-        if tabPepper.val
-            art.Write("Only for Mystery hunt, in the Subzero area", 220, 120, 530, 34, 14, c.text)
-        for i, line in tabPepper.val ? ["Santa drops gift bombs. An animal that gets hit turns red and white.", "When Mystery hunt gets to Subzero, it looks for one first.", "Is a gift bomb about to fall? Then it waits up to a few seconds for it.", "Only want peppermints? Pick Events on the Macro page."] : ["A small present next to the zoom bar shows that there is one, and where.", "The macro zooms to it, shoots it and waits until it is open.", "You stay in the scope, so the hunt goes on right away.", "Only want presents? Pick Events on the Macro page."] {
-            art.Dot(232, 230 + (i - 1) * 36, 12, c.field), art.Write(i, 220, 218 + (i - 1) * 36, 24, 24, 12, c.text, true, 1)
-            art.Write(line, 256, 218 + (i - 1) * 36, 490, 24, 14, c.text)
-        }
     } else if page = "discord" {
         art.Box(206, 16, 558, 164, 10, c.card), art.Box(220, 110, 400, 34, 8, c.field)
         art.Box(206, 190, 558, 170, 10, c.card), art.Box(220, 242, 400, 34, 8, c.field)
         art.Write("Mention", 220, 288, 100, 34, 14, c.text, true)
         art.Box(326, 288, 206, 34, 8, c.field), art.Box(544, 288, 206, 34, 8, c.field)
-    } else if !pickRange.Value and !pickPresents.Value {
+    } else if !pickRange.Value {
         art.Box(206, 92, 558, 178, 10, c.card), art.Box(206, 282, 220, 92, 10, c.card)
         if pickMystery.Value {
             art.Write("Style", 220, 100, 100, 24, 14, c.text, true)
@@ -882,11 +825,9 @@ DrawBackdrop() {
             art.Write("shots", x + 120, 322, 36, 36, 12, c.text)
         }
     } else {
-        art.Box(206, 92, 558, 282, 10, c.card), top := pickPresents.Value ? 138 : 104
-        if pickPresents.Value
-            art.Write("Style", 220, 100, 100, 24, 14, c.text, true)
+        art.Box(206, 92, 558, 282, 10, c.card), top := 104
         art.Write("How to use it", 220, top, 300, 24, 14, c.text, true)
-        for i, line in ForBoth() ? ["Press Start or F7.", "It waits in Subzero and shoots only red and white peppermint animals.", "When a present shows up, it gets that and comes back to Subzero.", "You need the range for Subzero."] : ForPeppers() ? ["Press Start or F7.", "It zooms to Subzero and waits for a gift bomb from Santa.", "It only shoots red and white peppermint animals. A mystery one goes first.", "It only works in Subzero, so you need the range for it."] : OnlyPresents() ? ["Press Start or F7.", "It opens the scope and goes down and up all the zones.", "It shoots every present that shows up in your range.", "Tick Events on the Rare spawns page, and it goes for rare animals too."] : ["Press Start or F7.", "It resets your character and walks into your shooting range.", "It clicks every purple x2 bubble. The game shoots for you."] {
+        for i, line in ["Press Start or F7.", "It resets your character and walks into your shooting range.", "It clicks every purple x2 bubble. The game shoots for you."] {
             art.Dot(232, top + 50 + (i - 1) * 40, 12, c.field), art.Write(i, 220, top + 38 + (i - 1) * 40, 24, 24, 12, c.text, true, 1)
             art.Write(line, 256, top + 38 + (i - 1) * 40, 490, 24, 14, c.text)
         }
@@ -926,14 +867,14 @@ UseTheme(name) {
 
 ShowPage(name) {
     global page := name
-    navMacro.val := name = "macro", navRare.val := name = "rare", navEvent.val := name = "event", navDiscord.val := name = "discord", navSettings.val := name = "settings"
+    navMacro.val := name = "macro", navRare.val := name = "rare", navDiscord.val := name = "discord", navSettings.val := name = "settings"
     ShowHuntParts()
 }
 
 ; Shows what belongs to this page. The hunting settings are only there when hunting is picked
 ShowHuntParts() {
-    hunting := page = "macro" and !pickRange.Value and !pickPresents.Value
-    shows(part) => part.page = "all" or (part.page = "update" and bannerTop) or part.page = page or (page = "macro" and pickPresents.Value and part.page = "events") or (page = "event" and part.page = (tabPepper.val ? "peppermint" : "presents")) or (hunting and (part.page = "hunt" or part.page = (pickIndex.Value ? "index" : pickMystery.Value ? "mystery" : "rarity") or (pickMystery.Value and part.page = (styleFill.val ? "fill" : "farm"))))
+    hunting := page = "macro" and !pickRange.Value
+    shows(part) => part.page = "all" or (part.page = "update" and bannerTop) or part.page = page or (hunting and (part.page = "hunt" or part.page = (pickIndex.Value ? "index" : pickMystery.Value ? "mystery" : "rarity") or (pickMystery.Value and part.page = (styleFill.val ? "fill" : "farm"))))
     DrawBackdrop()
     for part in parts
         if !shows(part)
@@ -955,32 +896,13 @@ ShowHuntParts() {
 }
 
 PickMacro(choice) {
-    pickRange.Value := choice = pickRange, pickHunt.Value := choice = pickHunt, pickIndex.Value := choice = pickIndex, pickMystery.Value := choice = pickMystery, pickPresents.Value := choice = pickPresents
+    pickRange.Value := choice = pickRange, pickHunt.Value := choice = pickHunt, pickIndex.Value := choice = pickIndex, pickMystery.Value := choice = pickMystery
     ShowHuntParts()
     SaveChoices()
 }
 
 ; The name of the picked macro in the settings
-ModeName() => pickRange.Value ? "Range" : pickIndex.Value ? "Index" : pickMystery.Value ? "Mystery" : pickPresents.Value ? "Presents" : "Hunt"
-
-; The Events macro: get presents, only shoot peppermint animals, or both
-PickEventStyle(part, *) {
-    stylePresents.val := part = stylePresents, stylePepper.val := part = stylePepper, styleBoth.val := part = styleBoth
-    IniWrite part.label, SettingsFile, "Events", "Style"
-    ShowHuntParts()
-}
-ForPeppers() => pickPresents.Value and !stylePresents.val
-OnlyPresents() => pickPresents.Value and stylePresents.val
-ForBoth() => pickPresents.Value and styleBoth.val
-; Is any animal in its area fine? Hunting for peppermint is as easy: it only looks at the color
-AnyAnimal() => pickMystery.Value or ForPeppers()
-
-; The two sections of the Event page
-PickEvent(part, *) {
-    tabPresents.val := part = tabPresents, tabPepper.val := part = tabPepper
-    IniWrite part.label, SettingsFile, "Menu", "EventTab"
-    ShowHuntParts()
-}
+ModeName() => pickRange.Value ? "Range" : pickIndex.Value ? "Index" : pickMystery.Value ? "Mystery" : "Hunt"
 
 ; Mystery hunt: farm one area, or go through the mystery index
 PickStyle(part, *) {
@@ -1796,9 +1718,8 @@ SpawnName(rare) => (rare.rank ? RankNames[rare.rank] : "Rare") " " (rare.animal 
 TrySpawn(id) {
     global spawn, chased, chaseZone, zone, zoneFloor
     if !spawn
-        return SeesPresent() ? TryPresent(id) : 0
-    ; the scope can be closed, when an animal took a shot at a present. Zooming would only walk around then. The
-    ; spawn is kept, so it goes for it in the next round
+        return 0
+    ; when the scope is closed, zooming would only walk around. The spawn is kept, so it goes for it in the next round
     if !InScope(id)
         return -1
     rare := spawn, spawn := 0, name := SpawnName(rare)
@@ -1843,10 +1764,6 @@ TrySpawn(id) {
         return -1
     if pickRange.Value
         return 0
-    if OnlyPresents() {
-        ViewTo(0, 0, id)
-        return 0
-    }
     if indexZone and !pickHunt.Value {
         ViewTo(0, 0, id)
         ZoomToZone(id, indexZone)
@@ -2568,7 +2485,7 @@ class HuntLost extends HuntStop {
 }
 
 Hunt() {
-    id := runId, message := "", again := { fails: 0, rejoins: 0, kicks: 0 }, before := hunts + clicks + presents
+    id := runId, message := "", again := { fails: 0, rejoins: 0, kicks: 0 }, before := hunts + clicks
     loop {
         problem := 0
         try {
@@ -2594,8 +2511,8 @@ Hunt() {
         if problem is HuntEnd or !recoverBox.Value or state != "running" or runId != id
             break
         ; every shot or click shows that it works again
-        if hunts + clicks + presents > before
-            before := hunts + clicks + presents, again.fails := 0, again.rejoins := 0
+        if hunts + clicks > before
+            before := hunts + clicks, again.fails := 0, again.rejoins := 0
         try
             Recover(id, problem, again)
         catch HuntStop as e {
@@ -2616,7 +2533,7 @@ Hunt() {
 }
 
 HuntRounds(id) {
-    global peppers, pepperShot, hunts, viewX, viewY, rareShot, respawned, sinceEquip, equipFails, sinceSell, sellFails, indexCheck, indexShots, caught
+    global hunts, viewX, viewY, rareShot, respawned, sinceEquip, equipFails, sinceSell, sellFails, indexCheck, indexShots, caught
     landed := false    ; straight from a catch, so it is known which way the line is
     atHome := false    ; and it was home when it last looked
     respawned := false
@@ -2678,32 +2595,26 @@ HuntRounds(id) {
         }
         respawned := false
         ; if you start it inside the scope the index is not known yet, so the first shot is a normal one
-        indexing := AnyAnimal() or (pickIndex.Value and indexZone and indexNeed.Length)
-        if OnlyPresents()
-            rank := PresentRounds(id)
-        else if indexing and GoToIndexZone(id)
-            rank := ForPeppers() ? FindPeppermint(id) : FindForIndex(id)
+        indexing := pickMystery.Value or (pickIndex.Value and indexZone and indexNeed.Length)
+        if indexing and GoToIndexZone(id)
+            rank := FindForIndex(id)
         else {
             ReadyScope(id)
             if indexing {
                 CheckIndexRange()
                 ZoomToZone(id, indexZone)
-                rank := ForPeppers() ? FindPeppermint(id) : FindForIndex(id)
+                rank := FindForIndex(id)
             } else
                 rank := FindAndShoot(id)
         }
         if rank and !ShotHit(id) {
-            pepperShot := false
             Say("Missed. Trying again...")
             RetrySpawn()
             continue
         }
         if rank {
-            peppers += pepperShot, pepperShot := false
             hunts += 1, caught := "", rareShot := AnnouncedShot(rank)
-            ; equipping and selling are not for the Presents macro
-            if !pickPresents.Value
-                sinceEquip += 1, sinceSell += 1
+            sinceEquip += 1, sinceSell += 1
             respawned := RespawnNow(id)
             ; not when a picture of it is wanted
             if !rareShot
@@ -2715,13 +2626,15 @@ HuntRounds(id) {
             Say("Shot " (RankNames[rank] ~= "^[AEIU]" ? "an " : "a ") RankNames[rank] ". Total shots: " hunts (seen.Length ? "`nSaw: " ListText(seen) : ""))
             indexShots += 1
             atHome := FinishCatch(id)
+            ; when the scope opens again it points straight ahead
+            viewX := 0, viewY := 0
             ; it can come back right at the line, and then the hunt opens before home was seen. In the scope this
             ; key zooms out, so it must not stay down
             if held and !atHome
                 Send "{" WalkKey " up}"
             landed := true
             TellCatch()
-            if indexing and !AnyAnimal()
+            if indexing and !pickMystery.Value
                 IndexCaught()
             else if FillsMystery()
                 indexCheck := true    ; it looks like any other animal until it is caught, so look after every shot
@@ -2734,14 +2647,8 @@ ReadyScope(id) {
     global pxPerCount
     Say("Zooming to max range...")
     ; the game zooms in by itself when the scope opens, and that is quicker than starting over
-    if !(!viewX and !viewY and OpenedStraight(id) and CatchZoom(id, 0)) {
-        if !viewX and !viewY and zone and pxPerCount and !spawn and SeesPresent() {
-            ; after it, the Presents macro goes on from there and the others go to max range
-            if TryPresent(id) < 0 or OnlyPresents()
-                return
-        } else
-            ZoomToMax(id)
-    }
+    if !(!viewX and !viewY and OpenedStraight(id) and CatchZoom(id, 0))
+        ZoomToMax(id)
     FindZone(Look(id))
     if !pxPerCount {
         ; the measuring needs walls and trees, so first get the scope out of the sky
@@ -2898,7 +2805,6 @@ LoadGame(id) {
     global huntWin, pxPerCount, walkSide, openFirst
     ; another server, where that animal is not
     global spawn := 0, chased := 0, rareShot := 0, rangeNow := 0
-    ForgetSanta()
     Say("Opening Snipe for Animals...")
     try OpenGame()
     catch
@@ -4586,9 +4492,9 @@ ReadZoneName(shot) {
 ; An index hunt stands at the start of another zone, so it sees that one and the one behind it
 Candidates(rank) {
     list := [], last := chaseZone ? zone + 1 : zone, first := zone - 1
-    if !chaseZone and indexZone and (AnyAnimal() or (pickIndex.Value and indexNeed.Length))
+    if !chaseZone and indexZone and (pickMystery.Value or (pickIndex.Value and indexNeed.Length))
         ; in the index also the zone before, as its animals stand right in front of you
-        first := AnyAnimal() ? indexZone : Max(1, indexZone - 1), last := Min(indexZone + 1, zone ? zone : 99)
+        first := pickMystery.Value ? indexZone : Max(1, indexZone - 1), last := Min(indexZone + 1, zone ? zone : 99)
     if zone or last != zone
         for a in Animals
             if a.rank = rank and a.zone <= last and a.zone >= first
@@ -4852,6 +4758,31 @@ SkipCatch(id) {
     }
 }
 
+; Does it say "Luck x10" at the top, over a dark picture? That is how the catch of an animal starts
+LuckShows(shot) {
+    lit := 0, y := 250
+    while y <= 1200 {
+        x := 2050
+        while x <= 2520 {
+            if Brightest(At(shot, x, y)) > 175 and (lit += 1) > 12
+                return false
+            x += 47
+        }
+        y += 38
+    }
+    n := 0, y := 205
+    while y <= 265 {
+        x := 1000
+        while x <= 1560 {
+            c := At(shot, x, y), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+            n += g > 190 and r > 90 and r < 190 and b > 40 and b < 150 and g - r > 60 and g - b > 90
+            x += 4
+        }
+        y += 4
+    }
+    return n >= 100
+}
+
 ; Waits until the catch is over. Returns true when you are back home and can walk
 FinishCatch(id) {
     global caught, respawned
@@ -4860,8 +4791,9 @@ FinishCatch(id) {
         shot := Look(id)
         kind := ScreenKind(shot)
         ; next to a dark cave the movie looks like the scope, so the zoom bar must be there too
-        scopes := kind = "scope" and !movie and ZoomBar(shot) ? scopes + 1 : 0
-        if scopes >= 3 and A_TickCount - start > 3000
+        ; after a movie it has to be there for longer
+        scopes := kind = "scope" and ZoomBar(shot) ? scopes + 1 : 0
+        if scopes >= (movie ? 20 : 3) and A_TickCount - start > 3000
             return
         if kind = "movie" {
             movie := true
@@ -4936,7 +4868,7 @@ FindLabel(shot) {
                 break
         }
         ; only the mystery hunt goes after mystery animals
-        if rank > rankBoxes.Length and !AnyAnimal()
+        if rank > rankBoxes.Length and !pickMystery.Value
             rank := 0
         ; A misread word must also have the right width, or RANGE from the max range sign passes for RARE
         if rank and !InStr(RankNames[rank], text) and KnownWidths.Has(rank) and Abs(line.x1 - line.x0 - KnownWidths[rank]) > 8
@@ -5430,16 +5362,16 @@ Bright(c) {
 EspPanelText() {
     static places := Map("scope", "in the scope", "home", "home", "movie", "a movie", "dark", "a dark screen")
     static run := 0, done := 0, roundAt := 0, took := 0
-    ; a round goes from one shot to the next. For the Presents macro a present counts too
-    now := hunts + (pickPresents.Value ? presents : 0)
+    ; a round goes from one shot to the next
+    now := hunts
     if run != runId
         run := runId, done := now, roundAt := startedAt, took := 0
     else if now != done
         took := A_TickCount - roundAt, done := now, roundAt := A_TickCount
     lines := ["16777215|" StrUpper(picks[ModeName()].label)]
     add("Sees", pickRange.Value and A_TickCount - rangeSeen < 1500 ? "the shooting range" : places.Get(nowSees, "nothing yet"))
-    if !pickRange.Value and (at := !pickHunt.Value and !OnlyPresents() and indexZone ? indexZone : zone)
-        add(pickHunt.Value or OnlyPresents() ? "Your zone" : "Hunting in", Zones[at].name)
+    if !pickRange.Value and (at := !pickHunt.Value and indexZone ? indexZone : zone)
+        add(pickHunt.Value ? "Your zone" : "Hunting in", Zones[at].name)
     if !pickRange.Value and !(nowSees = "scope" and A_TickCount - zoomSeen.at < 4000)
         add("Zoom", "-")
     else if !pickRange.Value
@@ -5695,11 +5627,11 @@ EquipBest(id, twice := false) {
             return false
         if panel := WaitForPanel(id, 200)
             break
-        if !PawButton(shot) {
+        if !(paw := PawButton(shot)) {
             Pause2(500, id)
             continue
         }
-        ClickAt(shot, SideX(shot, 2504), SideY(shot, 721))
+        ClickAt(shot, SideX(shot, 2504), SideY(shot, paw))
         if panel := WaitForPanel(id, 2500)
             break
     }
@@ -5768,22 +5700,27 @@ WaitForPanel(id, ms) {
     }
 }
 
-; The orange button with the blue paw
+; The orange button with the blue paw. Returns how high its middle is, or 0
+; It is lower when the game shows the button of a pass above it
 PawButton(shot) {
-    blue := 0, orange := 0
-    loop 9 {
-        y := 690 + A_Index * 6
+    for middle in [667, 721] {
+        blue := 0, orange := 0
         loop 9 {
-            c := At(shot, SideX(shot, 2474 + A_Index * 6), SideY(shot, y)), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
-            if b > 200 and r < 110 and g > 90
-                blue += 1
-            else if r > 200 and g > 100 and g < 240 and b < 110
-                orange += 1
+            y := middle - 31 + A_Index * 6
+            loop 9 {
+                c := At(shot, SideX(shot, 2474 + A_Index * 6), SideY(shot, y)), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+                if b > 200 and r < 110 and g > 90
+                    blue += 1
+                else if r > 200 and g > 100 and g < 240 and b < 110
+                    orange += 1
+            }
+        }
+        if blue >= 18 and orange >= 8 {
+            Esp("paw", 700, [["box", SideX(shot, 2464), SideY(shot, middle - 40), 80 * 2560 / shot.w, 80 * 1369 / shot.h, "My Animals", 0x47E557]])
+            return middle
         }
     }
-    if blue >= 18 and orange >= 8
-        Esp("paw", 700, [["box", SideX(shot, 2464), SideY(shot, 681), 80 * 2560 / shot.w, 80 * 1369 / shot.h, "My Animals", 0x47E557]])
-    return blue >= 18 and orange >= 8
+    return 0
 }
 
 ; The left top corner of the yellow "My Animals" bar, in a 2560 x 1369 picture. Or 0
@@ -7277,8 +7214,6 @@ ScopeZoom(shot) {
             zoomSeen.at := A_TickCount
             zoomSeen.raw := (KnobLow - sum / n + 37) / (KnobLow - KnobHigh)
             zoomSeen.zoom := Max(0, Min(1, zoomSeen.raw))
-            if WantsPeppermint()
-                NoteSanta(shot, zoomSeen.zoom)
             return zoomSeen.zoom
         }
     }
@@ -7311,7 +7246,7 @@ OpenedStraight(id) {
 ; out and straight, and then the game zooms in to max range by itself. Pressing S stops that, so
 ; it does that when the zone comes by. Returns false if the scope did not open straight
 GoToIndexZone(id) {
-    global viewX, viewY, zoneFloor, presentLater := WantsPeppermint()
+    global viewX, viewY, zoneFloor
     if viewX or viewY {
         ; after a miss: back to where the scope was before looking around
         MoveMouseBy(-viewX, -viewY, id)
@@ -7325,7 +7260,7 @@ GoToIndexZone(id) {
         CheckIndexRange()
         ; for the mystery hunt it already looks a bit lower while it zooms: at the animals instead of over them.
         ; Their words are then above the crosshair too, as they cannot be read on its line
-        if pxPerCount and AnyAnimal() and EndsInZone(indexZone)
+        if pxPerCount and pickMystery.Value and EndsInZone(indexZone)
             MoveMouseBy(0, Round(LookLower / pxPerCount), id)
         ; it went on to the end, and that is where it has to be
         if CatchZoom(id, indexZone) and pxPerCount {
@@ -7335,11 +7270,6 @@ GoToIndexZone(id) {
                 return true
             }
         }
-        ; this also goes to the zone after it
-        if zone and pxPerCount and !spawn and SeesPresent() {
-            TryPresent(id)
-            return true
-        }
         ; the zoom is read looking straight ahead
         if viewY {
             ViewTo(0, 0, id)
@@ -7348,11 +7278,6 @@ GoToIndexZone(id) {
     }
     if !pxPerCount
         Calibrate(id)
-    ; first the present, not back to the zone and then to the present
-    if zone and pxPerCount and !spawn and SeesPresent() {
-        TryPresent(id)
-        return true
-    }
     ZoomToZone(id, indexZone)
     return true
 }
@@ -7365,12 +7290,9 @@ EndsInZone(target) => target > 1 and target = zone and ZoomSpan() + 2 - target <
 ; Returns true when it went on to the end
 CatchZoom(id, target) {
     goal := !target ? 9 : target = 1 ? 0 : EndsInZone(target) ? 9 : Min(1, (target + 0.15 - 2) / ZoomSpan())
-    start := A_TickCount, last := -1, lastAt := 0, moving := false, taps := 0, stillAt := start, present := false
+    start := A_TickCount, last := -1, lastAt := 0, moving := false, taps := 0, stillAt := start
     while A_TickCount - start < 4000 {
         now := ScopeZoom(Look(id)), at := A_TickCount
-        ; there is a present: stop there, or right here when it is past it already
-        if !present and Mod(A_Index, 3) = 1 and zone and pxPerCount and !spawn and SeesPresent()
-            present := true, mark := PresentMark(lastShot), goal := mark >= 0.985 ? 9 : now >= mark ? 0 : mark
         ; the bar is full and stands still
         if goal = 9 and now >= 0.985 and (now >= 0.998 or Abs(now - last) < 0.004) {
             moving := true
@@ -7389,7 +7311,7 @@ CatchZoom(id, target) {
         DllCall("Sleep", "uint", 15)
     }
     LogRun("The game's zoom " (!moving ? "did not start" : taps ? "stopped after " taps " x S" : "went on to the end") " (" (A_TickCount - start) " ms)")
-    return !present and goal = 9 and now >= 0.985
+    return goal = 9 and now >= 0.985
 }
 
 ; How many zones the zoom bar covers. It starts at the second zone
@@ -7402,7 +7324,7 @@ ZoomSpan() {
 
 CheckIndexRange() {
     if zone and indexZone > zone
-        throw HuntEnd(FillsMystery() ? "Mystery index finished up to your range. The next one is in " Zones[indexZone].name : AnyAnimal() ? "Your range is too short for " Zones[indexZone].name ". It needs " ShortNumber(Zones[indexZone].range) : "Index finished up to your range. The next zone is " Zones[indexZone].name)
+        throw HuntEnd(FillsMystery() ? "Mystery index finished up to your range. The next one is in " Zones[indexZone].name : pickMystery.Value ? "Your range is too short for " Zones[indexZone].name ". It needs " ShortNumber(Zones[indexZone].range) : "Index finished up to your range. The next zone is " Zones[indexZone].name)
 }
 
 ; Zooms until the zone is right in front of you. Every zone takes the same part of the zoom bar,
@@ -7592,7 +7514,7 @@ NeedsRank(rank) {
 
 NeedsAnimal(a) {
     ; the mystery hunt takes everything that lives there
-    if a.zone = indexZone and AnyAnimal()
+    if a.zone = indexZone and pickMystery.Value
         return true
     if a.zone = indexZone
         for name in indexNeed
@@ -8369,19 +8291,6 @@ FindForIndex(id) {
             visited := []
         if rank := TrySpawn(id)
             return Max(0, rank)
-        if rank := TryPeppermint(id, sweep = 1)
-            return Max(0, rank)
-        if presentLater {
-            ; none there, so now the present can go. There can be one when it gets back
-            global presentLater := false
-            if SeesPresent() {
-                if TryPresent(id) < 0
-                    return 0
-                Say(phase)
-                if rank := TryPeppermint(id, true)
-                    return Max(0, rank)
-            }
-        }
         if rank := VisitMoving(id, turn)
             return Max(0, rank)
         if rank := VisitThings(id, turn, visited)
@@ -8503,7 +8412,7 @@ LastOneLeft(animal, votes, missed) {
 ; still = the scope did not move, so there is nothing to wait for
 ; wide = how wide the big thing is that the scope was pointed at
 LookForIndex(id, turn, top := "", still := false, wide := 0) {
-    if spawn or SeesPresent()
+    if spawn
         return TrySpawn(id)
     if !still
         Pause2(SettleTime, id)
@@ -8524,8 +8433,6 @@ LookForIndex(id, turn, top := "", still := false, wide := 0) {
         ; anything goes, as long as it stands in the area. Not forever, in case the floor was misread
         if turn < 6 and OnOtherFloor(shot, label)
             return 0
-        if red := TryPeppermint(id, false)
-            return red
         LogRun("Going for the first one: " RankNames[rank])
         ; the game shoots the animal whose word shows, also when the crosshair is a bit beside it
         if Abs(label.x / s - 1280) <= 90 or SureShot(shot, label) or Abs(label.x / s - 1280) + 30 <= Min(200, wide) * 0.45 {
@@ -8578,465 +8485,6 @@ LookForIndex(id, turn, top := "", still := false, wide := 0) {
     return AimThing(id, rank, label, seenAt, atX, atY) ? rank : 0
 }
 
-; ---------- PEPPERMINT ----------
-; Santa flies over the zones and drops gift bombs. An animal that gets hit turns red and white with a pink
-; glow. In Subzero nothing else is red, so it goes by that color. Other zones have red things of their own
-
-WantsPeppermint() => pepperBox.Value and pickMystery.Value and indexZone and Zones[indexZone].name = "Subzero"
-
-; Shoots an animal with the mutation when there is one in sight. Returns its rarity, 0 when there is none, or -1 when
-; the scope closed. first = just got to the zone. When it keeps losing one, the hunt goes on without it
-TryPeppermint(id, first) {
-    global pepperShot := false
-    static lost := 0
-    if first
-        lost := 0
-    if lost >= 2 or !WantsPeppermint() or !pxPerCount
-        return 0
-    ; the last picture of the zooming can already show one that is walking out of sight, and a new one shows the rest
-    list := []
-    if lastShot and ScreenKind(lastShot) = "scope"
-        list := Peppermints(lastShot)
-    if !list.Length and first and ScreenKind(Look(id)) = "scope"
-        list := Peppermints(lastShot)
-    if first and nowSees = "scope" {
-        LearnSanta(list.Length, A_TickCount)
-        LearnFromSanta(A_TickCount)
-        if !list.Length and SantaComes(A_TickCount) {
-            list := WaitForSanta(id)
-            if spawn
-                return TrySpawn(id)
-            if nowSees != "scope" and !InScope(id)
-                return -1
-        }
-    }
-    if !list.Length
-        return 0
-    if rank := AimPeppermint(id, list) {
-        ; only counted once it is sure that it hit
-        pepperShot := rank > 0
-        return rank
-    }
-    lost += 1
-    return 0
-}
-
-; Santa himself is above the picture when he is over Subzero, but he always takes just as long to come back. So it
-; remembers when animals turned red, and that tells when the next gift bomb falls
-ForgetSanta() {
-    global santa := 0, santaSeen := [], santaNear := 0, santaNone := 0, santaSaw := 0, santaOdd := 0, santaMiss := 0
-}
-
-; seen = is there a peppermint animal in Subzero now? The bomb fell after the last look without one. They are gone
-; after about 10 seconds, so it is never long ago
-LearnSanta(seen, now) {
-    global santa, santaNone, santaSaw, santaOdd, santaMiss
-    if !seen {
-        santaNone := now
-        return
-    }
-    ; still the same one
-    if santaSaw and now - santaSaw < 4000
-        return
-    santaSaw := now, from := Max(santaNone - 700, now - 14000), to := now + 300
-    if santa {
-        turns := Round((from + to - santa.from - santa.to) / 2 / SantaBeat), more := turns * SantaBeat, unsure := Abs(turns) * 60
-        a := Max(from, santa.from + more - unsure), b := Min(to, santa.to + more + unsure)
-        if a > b + 500 {
-            ; one that walked into sight later says nothing. Twice in a row means it was wrong before
-            if (santaOdd += 1) < 2
-                return
-        } else
-            from := Min(a, b), to := Max(a, b)
-    }
-    santaOdd := 0
-    ; he is not exact to the second
-    if to - from < 1200
-        middle := (from + to) / 2, from := middle - 600, to := middle + 600
-    if !santa or santa.to - santa.from > 3000 and to - from <= 3000
-        LogRun("Gift bombs: knows when they fall, within " Round((to - from) / 1000, 1) " s")
-    santa := { from: from, to: to }
-}
-
-; Santa flies over the zones, turns around past the middle and drops the gift bomb for Subzero there. So when he is
-; still in the sky ahead with the scope zoomed in this far, it falls within a few seconds, or it just did
-NoteSanta(shot, zoom) {
-    static last := 0
-    if zoom < 0.38 or zoom > 0.97 or A_TickCount - last < 30 or !SantaAhead(shot, viewX * pxPerCount, viewY * pxPerCount)
-        return
-    last := A_TickCount, santaSeen.Push(last)
-    if santaSeen.Length > 60
-        santaSeen.RemoveAt(1)
-}
-
-; Is he in the sky ahead? He is gold, orange and red, right above the middle, and with only dark blue sky around him.
-; right and down = how far the scope is turned, in pixels
-SantaAhead(shot, right := 0, down := 0) {
-    static step := 4
-    s := shot.w / 2560, t := shot.h / 1369, middle := Round(1280 - right), low := Round(684 - down - 90), cells := Map(), y := 376
-    while y < low {
-        x := middle - 100
-        while x < middle + 100 {
-            c := NumGet(shot.bits + (Round(y * t) * shot.w + Round(x * s)) * 4, "uint"), r := (c >> 16) & 255
-            if r > 150 and r - (c & 255) > 60 and r - ((c >> 8) & 255) > 20 {
-                key := (y // 20) * 1000 + x // 20
-                if !cells.Has(key)
-                    cells[key] := []
-                cells[key].Push([x, y])
-            }
-            x += step
-        }
-        y += step
-    }
-    for key in [cells*] {
-        if !cells.Has(key)
-            continue
-        todo := [key], n := 0, x0 := 9999, x1 := 0, y0 := 9999, y1 := 0
-        while todo.Length {
-            k := todo.Pop()
-            if !cells.Has(k)
-                continue
-            for p in cells.Delete(k)
-                n += 1, x0 := Min(x0, p[1]), x1 := Max(x1, p[1]), y0 := Min(y0, p[2]), y1 := Max(y1, p[2])
-            for d in [-1001, -1000, -999, -1, 1, 999, 1000, 1001]
-                todo.Push(k + d)
-        }
-        ; gifts fall down from him, and those are smaller and lower
-        if n < 6 or x1 - x0 < 8 or x1 - x0 > 80 or y1 - y0 > 70 or Abs((x0 + x1) / 2 - middle) > 60 or low + 90 - (y0 + y1) / 2 < 115
-            continue
-        sky := 0
-        for p in [[x0 - 24, y0 - 8], [x1 + 24, y0 - 8], [(x0 + x1) / 2, y0 - 24], [x0 - 24, y0 - 24], [x1 + 24, y0 - 24], [x0 - 30, y1], [x1 + 30, y1]] {
-            c := At(shot, p[1], p[2]), b := c & 255
-            sky += b > 90 and b - ((c >> 16) & 255) > 60 and b - ((c >> 8) & 255) > 20
-        }
-        if sky >= 5
-            return true
-    }
-    return false
-}
-
-; Learns from seeing him on the way here. Seeing an animal turn red is more exact, so after that this is not needed
-LearnFromSanta(now) {
-    global santa, santaSeen, santaNear
-    looks := 0, last := 0
-    for seenAt in santaSeen
-        if now - seenAt < 6000
-            looks += 1, last := seenAt
-    santaSeen := []
-    if looks < 2
-        return
-    santaNear := now
-    from := last - 1000, to := last + 5000
-    if santa {
-        turns := Round((from + to - santa.from - santa.to) / 2 / SantaBeat), more := turns * SantaBeat, unsure := Abs(turns) * 60
-        a := Max(from, santa.from + more - unsure), b := Min(to, santa.to + more + unsure), fits := a <= b
-        LogRun("Santa is ahead (" looks " looks). The gift bomb was expected in " Round(((santa.from + santa.to) / 2 + more - now) / 1000, 1) " s" (fits ? "" : ", that does not fit"))
-        if santa.to - santa.from <= 3000
-            return
-        if fits
-            from := a, to := b
-    } else
-        LogRun("Santa is ahead (" looks " looks), so a gift bomb falls soon")
-    if to - from < 1200
-        middle := (from + to) / 2, from := middle - 600, to := middle + 600
-    santa := { from: from, to: to }
-}
-
-; Until when to wait for the next gift bomb, or 0 when it is not about to fall
-SantaComes(now) {
-    if !santa
-        return 0
-    turns := Ceil((now - (santa.from + santa.to) / 2) / SantaBeat), unsure := turns * 60
-    middle := (santa.from + santa.to) / 2 + turns * SantaBeat, half := (santa.to - santa.from) / 2 + unsure
-    ; with him in sight it is worth waiting a bit longer
-    if half <= 1500
-        return middle - now <= SantaWait + (santaNear and now - santaNear < 1000 ? 2500 : 0) ? Round(middle + half) : 0
-    ; it only knows about when. Seeing one fall tells exactly, so it is worth a longer wait, but not again and again
-    if santaMiss >= 2
-        return middle - now <= SantaWait and half <= 5600 ? Round(middle + half) : 0
-    if middle + half - SantaBeat > now
-        middle -= SantaBeat
-    return middle - half - now <= 2000 and middle + half - now <= 12000 ? Round(middle + half) : 0
-}
-
-; Waits for the gift bomb that is about to fall. Returns the animals that turned red, if any
-WaitForSanta(id) {
-    global santa, santaMiss
-    start := A_TickCount, end := SantaComes(start) + 700, turn := 0, list := [], low := viewY * pxPerCount
-    LogRun("A gift bomb falls within " Round((end - start) / 1000, 1) " s. Waiting for it")
-    Say("Santa is almost here. Waiting for a peppermint animal...")
-    loop {
-        if ScreenKind(Look(id)) != "scope" {
-            if !InScope(id)
-                return []
-            continue
-        }
-        if spawn
-            return []
-        if (list := Peppermints(lastShot)).Length {
-            LearnSanta(true, A_TickCount), santaMiss := 0
-            LogRun("There it is, after " (A_TickCount - start) " ms")
-            return list
-        }
-        LearnSanta(false, A_TickCount)
-        if A_TickCount > end {
-            ; it can have fallen at a side that is not in sight
-            if (turn += 1) > 2
-                break
-            ViewTo([-260, 260][turn], low, id)
-            Pause2(SettleTime, id)
-        }
-        Pause2(40, id)
-    }
-    ViewTo(0, low, id)
-    LogRun("No peppermint after " (A_TickCount - start) " ms")
-    ; some gift bombs hit nothing, but not that many in a row
-    if (santaMiss += 1) >= 4
-        LogRun("Gift bombs: forgets when they fall"), ForgetSanta()
-    return []
-}
-
-; Pieces of the scope with peppermint colors, in a 2560 x 1369 picture. Each has x, y, w, h and n, how many red spots
-RedThings(shot, top, bottom, reach := 600) {
-    static cell := 35, step := 7
-    s := shot.w / 2560, t := shot.h / 1369, cells := Map(), y := top
-    while y < bottom {
-        half := reach ** 2 - (y - 684) ** 2, half := half > 0 ? Sqrt(half) : 0
-        p := shot.bits + Round(y * t) * shot.w * 4, x := 1280 - Integer(half) // step * step
-        while x < 1280 + half {
-            c := NumGet(p + Round(x * s) * 4, "uint"), r := (c >> 16) & 255
-            if r > 165 {
-                g := (c >> 8) & 255, b := c & 255
-                red := g < 100 and b < 125 and r - b > 75
-                ; the pink glow, but not the floor of Alien Planet, which is more blue than red
-                if red or (r > 215 and g > 85 and g < 195 and b > 130 and r - g > 45 and r >= b and b - g > 8) {
-                    key := (y // cell) * 100 + Floor(x / cell)
-                    if !cells.Has(key)
-                        cells[key] := [0, 0]
-                    cells[key][red ? 1 : 2] += 1
-                }
-            }
-            x += step
-        }
-        y += step
-    }
-    list := []
-    for key in [cells*] {
-        if !cells.Has(key) or cells[key][1] + cells[key][2] < 3
-            continue
-        todo := [key], n := 0, pink := 0, sx := 0, sy := 0, x0 := 9999, x1 := 0, y0 := 9999, y1 := 0
-        while todo.Length {
-            k := todo.Pop()
-            if !cells.Has(k) or cells[k][1] + cells[k][2] < 3
-                continue
-            v := cells.Delete(k), cx := Mod(k, 100), cy := k // 100
-            ; the red parts are the body, the glow goes all around it
-            n += v[1], pink += v[2], sx += v[1] * cx, sy += v[1] * cy
-            x0 := Min(x0, cx), x1 := Max(x1, cx), y0 := Min(y0, cy), y1 := Max(y1, cy)
-            for d in [-101, -100, -99, -1, 1, 99, 100, 101]
-                todo.Push(k + d)
-        }
-        x := n ? sx / n : (x0 + x1) / 2, y := n ? sy / n : (y0 + y1) / 2
-        list.Push({ left: x0 * cell, top: y0 * cell, x: (x + 0.5) * cell, y: (y + 0.5) * cell, w: (x1 - x0 + 1) * cell, h: (y1 - y0 + 1) * cell, n: n, pink: pink })
-    }
-    return list
-}
-
-; The animals on the ground with the mutation, the most red one first. A present is just as red, and pale pink when it
-; blinks, but it has a yellow bow and ribbon, and the peppermint is only red and white
-; top = from where to look down
-Peppermints(shot, top := 560) {
-    list := [], drawn := [], box := "", bits := shot.bits, s := shot.w / 2560, t := shot.h / 1369
-    for q in RedThings(shot, top, 1270) {
-        if q.n < 18 or q.w > 900
-            continue
-        if box = ""
-            box := FindPresent(shot)
-        ; how much yellow there is in and right above it
-        q.gold := 0, y := q.top - 35
-        while y < q.top + q.h {
-            x := q.left
-            while x < q.left + q.w {
-                c := NumGet(bits + (Round(y * t) * shot.w + Round(x * s)) * 4, "uint"), red := (c >> 16) & 255, green := (c >> 8) & 255
-                q.gold += red > 200 and green > 150 and red - green < 90 and green - (c & 255) > 55
-                x += 7
-            }
-            y += 7
-        }
-        q.box := box and box.x + box.w / 2 > q.left - 20 and box.x - box.w / 2 < q.left + q.w + 20 and box.y + box.h / 2 > q.top - 20 and box.y - box.h / 2 < q.top + q.h + 20
-        q.bad := q.gold > (q.n + q.pink) * (q.box ? GoldShare / 2 : GoldShare)
-        drawn.Push(["box", q.left, q.top, q.w, q.h, q.bad ? "Present" : "Peppermint", q.bad ? 0x8A8F99 : 0xFF7AA8])
-        if q.bad
-            continue
-        at := 1
-        while at <= list.Length and list[at].n >= q.n
-            at += 1
-        list.InsertAt(at, q)
-    }
-    Esp("things", 700, drawn, true)
-    return list
-}
-
-; The peppermint style: waits in Subzero and only shoots an animal with the mutation. Returns its rarity, or 0 when the
-; scope closed. It keeps looking around, as the sides are not all in view
-FindPeppermint(id) {
-    global phase, pepperShot := false
-    start := A_TickCount, movedAt := start, turn := 0, presentAt := 0
-    Say(phase := "Waiting for a peppermint animal in Subzero")
-    loop {
-        if ScreenKind(Look(id)) != "scope" {
-            if !InScope(id)
-                return 0
-            continue
-        }
-        if spawn {
-            if rank := TrySpawn(id)
-                return Max(0, rank)
-            Say(phase := "Waiting for a peppermint animal in Subzero"), movedAt := A_TickCount
-            continue
-        }
-        if (list := Peppermints(lastShot)).Length {
-            if rank := AimPeppermint(id, list) {
-                pepperShot := rank > 0
-                return Max(0, rank)
-            }
-            Say(phase), movedAt := A_TickCount
-        } else if ForBoth() and SeesPresent() {
-            ; Santa can drop a present and a gift bomb at the same time, so first see if an animal turns red
-            presentAt := presentAt ? presentAt : A_TickCount
-            if A_TickCount - presentAt < 800 {
-                Pause2(40, id)
-                continue
-            }
-            presentAt := 0
-            if TryPresent(id) < 0
-                return 0
-            Say(phase := "Waiting for a peppermint animal in Subzero"), movedAt := A_TickCount
-            continue
-        }
-        if A_TickCount - movedAt > 1400 {
-            movedAt := A_TickCount, turn := Mod(turn, 4) + 1
-            ViewTo([-260, 0, 260, 0][turn], 100, id)
-            Pause2(SettleTime, id)
-        }
-        Pause2(40, id)
-    }
-}
-
-; Goes to them one by one until a word shows. A mystery one is shot at once, otherwise the best one is.
-; Returns its rarity, 0 when it lost them, or -1 when the scope closed
-AimPeppermint(id, list) {
-    Say("Peppermint! Aiming...")
-    best := 0, baseX := viewX * pxPerCount, baseY := viewY * pxPerCount, spots := []
-    for q in list {
-        if A_Index > 4
-            break
-        spots.Push({ x: q.x + baseX, y: q.y + baseY })
-    }
-    ; with only one there is nothing to choose
-    for spot in spots {
-        rank := FollowRed(id, spot, spots.Length > 1)
-        if rank
-            return rank
-        if spot.HasProp("rank") and (!best or spot.rank > best.rank)
-            best := spot
-    }
-    return best ? FollowRed(id, best, false) : 0
-}
-
-InTheWay(shot) => OtherFur(shot) >= 0.06 or RedInSight(shot) < 0.08
-; How much around the crosshair is red or glows pink. Without any it looks at something else, like a blue animal
-RedInSight(shot) {
-    s := shot.w / 2560, t := shot.h / 1369, n := 0, all := 0, y := -25
-    while y <= 25 {
-        x := -25
-        while x <= 25 {
-            if Abs(x) > 5 and Abs(y) > 5 {
-                c := NumGet(shot.bits + (Round((684 + y) * t) * shot.w + Round((1280 + x) * s)) * 4, "uint")
-                r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255, all += 1
-                n += r > 165 and ((g < 100 and b < 125 and r - b > 75) or (r > 215 and g > 85 and g < 195 and b > 130 and r - g > 45 and r >= b and b - g > 8))
-            }
-            x += 5
-        }
-        y += 5
-    }
-    return n / all
-}
-; How much of the crosshair's surroundings is gold, brown or purple, like the animals of Subzero that are not
-; peppermint. The blue ones look like the walls, so for those RedInSight is there
-OtherFur(shot) {
-    s := shot.w / 2560, t := shot.h / 1369, n := 0, all := 0, y := -50
-    while y <= 50 {
-        x := -50
-        while x <= 50 {
-            ; not the lines of the crosshair
-            if Abs(x) > 5 and Abs(y) > 5 {
-                c := NumGet(shot.bits + (Round((684 + y) * t) * shot.w + Round((1280 + x) * s)) * 4, "uint")
-                r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255, all += 1
-                n += (r > 170 and g > 110 and r - g < 110 and g - b > 45)
-                    or (r > 85 and r < 165 and g > 45 and r - g > 25 and r - g < 65 and g - b > 5 and g - b < 40)
-                    or (r > 90 and g < 60 and b > 150 and b > r)
-            }
-            x += 5
-        }
-        y += 5
-    }
-    return n / all
-}
-
-; Keeps the scope on one red thing. x and y are where it is in the field. only = shoot it when it is a mystery one,
-; otherwise just remember its rarity
-FollowRed(id, spot, only) {
-    start := A_TickCount, lastX := 0, lastAt := 0, speed := 0, missed := 0, looks := 0, waited := false
-    while A_TickCount - start < (waited ? 3000 : 1800) {
-        MoveMouseBy(Round((spot.x + speed * 90 - 1280) / pxPerCount) - viewX, Round((spot.y - 684) / pxPerCount) - viewY, id)
-        Pause2(SettleTime, id)
-        at := A_TickCount, shot := Look(id)
-        if ScreenKind(shot) != "scope" {
-            if !InScope(id)
-                return -1
-            continue
-        }
-        x := viewX * pxPerCount, y := viewY * pxPerCount, near := 0
-        ; the first time a big one can have been half out of sight, and then its middle is somewhere else
-        ; a close one is tall, and without its upper half this would look at its feet
-        for q in Peppermints(shot, 380)
-            if (q.far := Abs(q.x + x - spot.x) + Abs(q.y + y - spot.y)) < Max(330, looks ? 0 : (q.w + q.h) * 0.55) and (!near or q.far < near.far)
-                near := q
-        if !near {
-            if (missed += 1) > 5
-                break
-            continue
-        }
-        missed := 0, looks += 1
-        if lastAt
-            speed := Max(-0.35, Min(0.35, (near.x + x - lastX) / Max(60, at - lastAt))) * 0.6 + speed * 0.4
-        ; of a very tall one the word is behind the texts at the top, so look at its back then
-        spot.x := lastX := near.x + x, spot.y := near.y + y - Min(near.h * 0.3, Max(0, near.h - 450) / 2), lastAt := at
-        label := FindLabel(shot)
-        ; the game shoots the animal whose word shows, so that word has to be the one above the red
-        if label and Abs(label.x * 2560 / shot.w - near.x) <= Max(70, near.w * 0.4) and Abs(near.x - 1280) <= Max(60, near.w * 0.4) {
-            spot.rank := label.rank
-            if only and label.rank <= rankBoxes.Length
-                return 0
-            ; an animal that walks past in front would take the bullet
-            if InTheWay(shot) {
-                if !waited
-                    LogRun("The peppermint is not clear in the crosshair. Waiting"), waited := true
-                continue
-            }
-            FireAt(id, shot, label, "Fired at a peppermint " RankNames[label.rank] ", " Round(near.x - 1280) " pixels off, " near.n " red, after " (A_TickCount - start) " ms")
-            return label.rank
-        }
-        ; no word: look a bit lower and higher on it
-        if looks > 2
-            spot.y += [0, 25, -25][Mod(looks, 3) + 1]
-    }
-    LogRun("Lost the peppermint (" looks " looks)")
-    SaveLost(1)
-    return 0
-}
-
 ; ---------- RECORDER ----------
 ; With the toggle on, every run saves what the macro sees and what it decides in
 ; the runs folder. Nothing is sent anywhere.
@@ -9069,7 +8517,7 @@ OpenRun() {
             try DirDelete old[A_Index], true
     recDir := "runs\run-" FormatTime(, "yyyyMMdd-HHmmss")
     DirCreate A_ScriptDir "\" recDir
-    LogRun(pickHunt.Value ? "Hunt, shoot right away: " sightList.Text : pickIndex.Value ? "Index hunt" : pickMystery.Value ? "Mystery hunt: " (FillsMystery() ? "index" : Zones[indexZone].name) : ForBoth() ? "Events: both" : ForPeppers() ? "Events: peppermint" : pickPresents.Value ? "Events: presents" : "Shooting range")
+    LogRun(pickHunt.Value ? "Hunt, shoot right away: " sightList.Text : pickIndex.Value ? "Index hunt" : pickMystery.Value ? "Mystery hunt: " (FillsMystery() ? "index" : Zones[indexZone].name) : "Shooting range")
 }
 
 ; Writes a message to the log of this run, unless it is the same as the last one
@@ -9097,528 +8545,6 @@ SaveJpeg(shot, path) {
     result := DllCall("gdiplus\GdipSaveImageToFile", "ptr", img, "wstr", path, "ptr", clsid, "ptr", 0)
     DllCall("gdiplus\GdipDisposeImage", "ptr", img)
     return result = 0
-}
-
-; ---------- CHRISTMAS PRESENTS ----------
-; While a present is out there, the game shows a small one next to the zoom bar, as high as the knob is when you look
-; at it. Returns where that is on the bar: 0 = zoomed out, 1 = max range, -1 = there is none
-PresentMark(shot) {
-    most := 0, best := 0, rows := []
-    y := 400
-    while y < 940 {
-        pink := 0, gold := 0, x := 168
-        while x < 252 {
-            c := BarPixel(shot, x, y), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
-            if r > 170 and g < 90 and b > 90 and r - g > 110
-                pink += 1
-            else if r > 190 and g > 150 and b < 110
-                gold += 1
-            x += 4
-        }
-        rows.Push([pink, gold]), y += 4
-    }
-    ; the box is pink with gold in the middle, and a gold bow is on top of it. All of it is about 56 high
-    loop rows.Length - 13 {
-        i := A_Index, pink := 0, gold := 0
-        loop 14
-            pink += rows[i + A_Index - 1][1], gold += rows[i + A_Index - 1][2]
-        if Min(pink, gold * 2) > most
-            most := Min(pink, gold * 2), best := i
-    }
-    if most < 22
-        return -1
-    ; its real middle, as the best window can be a bit off
-    sum := 0, n := 0
-    loop 24 {
-        i := best - 5 + A_Index
-        if i < 1 or i > rows.Length
-            continue
-        k := rows[i][1] + rows[i][2], sum += k * i, n += k
-    }
-    bar := BarPlace(shot), kx := bar.k * 2560 / shot.w, ky := bar.k * 1369 / shot.h
-    Esp("mark", 900, [["box", bar.x * 2560 / shot.w + 40 * kx, bar.y * 1369 / shot.h + (396 + 4 * sum / n - 32 - 999.5) * ky, 74 * kx, 64 * ky, "Present", 0x47E557]])
-    mark := (KnobLow + 37 - (396 + 4 * sum / n)) / (KnobLow - KnobHigh)
-    ; below 0 for one close to the line
-    return Max(-0.08, Min(1, mark))
-}
-
-; It blinks: its red and yellow get paler every second
-; The same when a part is hidden behind something, or it is seen from a corner: then there is no red on both
-; sides. The big yellow bow on top is still there, with red right below it. The place it returns is in what can be seen
-FindBow(red, cols, lines, step, wide) {
-    best := 0, done := Buffer(cols * lines, 0)
-    loop cols * lines {
-        at0 := A_Index - 1
-        if NumGet(red, at0, "uchar") != 1 or NumGet(done, at0, "uchar")
-            continue
-        todo := [at0], NumPut("uchar", 1, done, at0), all := [], l := cols, r := 0, t := lines, d := 0
-        while todo.Length {
-            p := todo.Pop(), px := Mod(p, cols), py := p // cols, all.Push(p)
-            l := Min(l, px), r := Max(r, px), t := Min(t, py), d := Max(d, py)
-            for q in [[-1, 0], [1, 0], [0, -1], [0, 1]] {
-                nx := px + q[1], ny := py + q[2]
-                if nx < 0 or ny < 0 or nx >= cols or ny >= lines
-                    continue
-                to := ny * cols + nx
-                if !NumGet(done, to, "uchar") and NumGet(red, to, "uchar")
-                    NumPut("uchar", 1, done, to), todo.Push(to)
-            }
-        }
-        w := r - l + 1, h := d - t + 1
-        if w < 6 or h < 9 or w > 45 or h > 55 or w > h * 1.5 or h > w * 2.4 or all.Length < w * h * 0.25
-            continue
-        ; the bow is the top part
-        cut := t + h * 0.3, topRed := 0, topGold := 0, lowRed := 0, lowGold := 0
-        for p in all {
-            gold := NumGet(red, p, "uchar") = 2
-            if p // cols < cut
-                topGold += gold, topRed += !gold
-            else
-                lowGold += gold, lowRed += !gold
-        }
-        if topGold < w * h * 0.3 * 0.25 or topRed > topGold * 0.3 or lowRed < w * h * 0.7 * 0.12 or lowGold < w * h * 0.7 * 0.08 or lowGold > lowRed * 3
-            continue
-        if best and all.Length <= best.n
-            continue
-        ; the spot below the bow with the most of it around it
-        spot := 0, most := -1
-        for p in all {
-            px := Mod(p, cols), py := p // cols
-            if py < cut
-                continue
-            n := 0
-            loop 5 {
-                ny := py + A_Index - 3
-                loop 5 {
-                    nx := px + A_Index - 3
-                    n += nx >= 0 and nx < cols and ny >= 0 and ny < lines and NumGet(red, ny * cols + nx, "uchar") > 0
-                }
-            }
-            n -= (Abs(px - (l + r) / 2) + Abs(py - (t + d) / 2)) / (w + h)
-            if n > most
-                most := n, spot := p
-        }
-        best := { x: 1280 + (800 + Mod(spot, cols) * step - 1280) * wide, y: 204 + spot // cols * step, w: w * step * wide * 0.6, h: h * step * 0.6, n: all.Length, bow: true }
-    }
-    return best
-}
-IsWrap(c) {
-    r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
-    return r > 135 and r - g > 85 and r - b > 68 and g < 140 and g - b < 30
-}
-IsRibbon(c) => ((c >> 16) & 255) > 180 and ((c >> 8) & 255) > 145 and (c & 255) < 165 and ((c >> 8) & 255) - (c & 255) > 60
-
-; The present in the scope: a red box with a yellow ribbon down its middle. Returns its middle and size, or 0
-FindPresent(shot) {
-    static step := 8, cols := 121, lines := 121    ; the square around the scope: 800 to 1760, 204 to 1164
-    ; the scope is as big as the window is high, also on a screen that is less wide
-    red := Buffer(cols * lines, 0), best := 0, k0 := shot.h / 1369, wide := k0 * 2560 / shot.w
-    loop lines {
-        j := A_Index - 1, y := 204 + j * step
-        loop cols {
-            x := 800 + (A_Index - 1) * step
-            if (x - 1280) ** 2 + (y - 684) ** 2 > 455 ** 2
-                continue
-            ; just beside the lines of the crosshair, as they would cut it in two
-            c := Pixel(shot.bits, shot.w, shot.h, shot.w / 2 + ((x = 1280 ? 1289 : x) - 1280) * k0, (y = 684 ? 693 : y) * k0)
-            if IsWrap(c)
-                NumPut("uchar", 1, red, j * cols + A_Index - 1)
-            else if IsRibbon(c)
-                NumPut("uchar", 2, red, j * cols + A_Index - 1)
-        }
-    }
-    done := Buffer(cols * lines, 0)
-    loop cols * lines {
-        at0 := A_Index - 1
-        if NumGet(red, at0, "uchar") != 1 or NumGet(done, at0, "uchar")
-            continue
-        ; everything red that hangs together, also across the ribbon
-        todo := [at0], NumPut("uchar", 1, done, at0), l := cols, r := 0, t := lines, d := 0, n := 0
-        while todo.Length {
-            p := todo.Pop(), px := Mod(p, cols), py := p // cols, kind := NumGet(red, p, "uchar")
-            if kind = 1
-                l := Min(l, px), r := Max(r, px), t := Min(t, py), d := Max(d, py), n += 1
-            for q in [[-1, 0], [1, 0], [0, -1], [0, 1]] {
-                nx := px + q[1], ny := py + q[2]
-                if nx < 0 or ny < 0 or nx >= cols or ny >= lines
-                    continue
-                to := ny * cols + nx
-                if NumGet(done, to, "uchar") or !(now := NumGet(red, to, "uchar"))
-                    continue
-                ; from yellow only on to red, and sideways, so a yellow floor is not walked over
-                if kind = 2 and now = 2 and q[2]
-                    continue
-                NumPut("uchar", 1, done, to), todo.Push(to)
-            }
-        }
-        w := r - l + 1, h := d - t + 1
-        if w < 4 or h < 3 or w > 50 or h > 50 or w > h * 1.9 or h > w * 1.7 or n < w * h * 0.42
-            continue
-        ; rows with red, yellow in the middle and red again
-        good := 0
-        loop h {
-            row := (t + A_Index - 1) * cols, a := 0, b := 0, mid := 0
-            loop w {
-                k := NumGet(red, row + l + A_Index - 1, "uchar"), part := (A_Index - 0.5) / w
-                if k = 1 and part < 0.45
-                    a += 1
-                else if k = 1 and part > 0.55
-                    b += 1
-                else if k = 2 and part > 0.2 and part < 0.8
-                    mid += 1
-            }
-            good += a >= w * 0.12 and b >= w * 0.12 and mid >= 1 and mid <= w * 0.45
-        }
-        if good < h * 0.5 or good < 3
-            continue
-        if !best or n > best.n
-            best := { x: 1280 + (800 + (l + r) / 2 * step - 1280) * wide, y: 204 + (t + d) / 2 * step, w: w * step * wide, h: h * step, n: n }
-    }
-    ; not in the first part of the farm, as the farmer there has a red scarf below yellow hair
-    if !best and ScopeZoom(shot) > 0.04
-        best := FindBow(red, cols, lines, step, wide)
-    if best
-        Esp("present", 700, [["box", best.x - best.w / 2, best.y - best.h / 2, best.w, best.h, "Present", 0x47E557]], true)
-    return best
-}
-
-; Does it say CLICK TO SKIP or CLICK TO CONTINUE in the black bar below a present that opens?
-PresentText(shot) {
-    for x in [300, 700, 1850, 2300]
-        if Brightest(At(shot, x, 1290)) > 60
-            return false
-    y := 1262, most := 0
-    while y <= 1326 {
-        n := 0
-        loop 100
-            n += Brightest(At(shot, 1130 + A_Index * 3, y)) > 170
-        most := Max(most, n), y += 4
-    }
-    return most >= 8 and most <= 75
-}
-
-; May this macro go for presents now?
-WantsPresents() => OnlyPresents() or ForBoth() or (presentBox.Value and presentMacros.Has(ModeName()) and presentMacros[ModeName()].Value)
-
-; Is there one in the last picture that it can get to?
-SeesPresent() {
-    global presentNot
-    if presentLater or !WantsPresents() or !lastShot or nowSees != "scope" or (mark := PresentMark(lastShot)) < -0.5
-        return false
-    ; it did not find this one a moment ago
-    if presentNot and A_TickCount < presentNot.until and Abs(presentNot.mark - mark) < 0.02
-        return false
-    if mark > 1.03 {
-        presentNot := { mark: mark, until: A_TickCount + 45000 }
-        Say("There is a present, but it is past your range")
-        return false
-    }
-    return true
-}
-
-; Gets the present that is out there, and goes back to where the hunt was. Returns -1 when it is not in the scope any
-; more, otherwise 0
-TryPresent(id) {
-    global presentNot, phase
-    if !pxPerCount
-        return 0
-    x := viewX, y := viewY, was := phase, tries := 0
-    while SeesPresent() {
-        mark := PresentMark(lastShot)
-        got := GetPresent(id, mark)
-        if got = -1
-            return -1
-        ; the zoom did not work, so it was not even looked for
-        if got = "zoom"
-            presentNot := { mark: mark, until: A_TickCount + 4000 }
-        else if !got or (tries += 1) >= 4
-            presentNot := { mark: mark, until: A_TickCount + (ForBoth() ? 45000 : 15000) }    ; looking again takes time from the peppermints
-        Look(id)
-    }
-    if OnlyPresents()
-        return 0
-    if was != ""
-        Say(phase := was)
-    ViewTo(0, 0, id)
-    if indexZone and !pickHunt.Value
-        ZoomToZone(id, indexZone)
-    else
-        ZoomToMax(id)
-    MoveMouseBy(x - viewX, y - viewY, id)
-    return 0
-}
-
-; Zooms to it, looks for it, shoots it and waits until it is open. 1 = got it, 0 = did not, -1 = out of the scope
-GetPresent(id, mark) {
-    global presents, phase, hunts, sinceEquip, sinceSell, indexCheck, rareShot, caught, respawned, presentWait := 0
-    phase := "Going for a present", zoomed := false
-    Say(phase "...")
-    ViewTo(0, 0, id)
-    ; level with the mark it is still a bit away, so first a little closer
-    for back in [-0.01, 0.012, -0.028] {
-        if !ZoomToMark(id, mark - back)
-            continue
-        zoomed := true
-        for spot in [[0, 0], [0, 150], [-430, 60], [430, 60], [430, 260], [-430, 260], [0, 330]] {
-            ViewTo(spot[1], spot[2], id)
-            Pause2(SettleTime + 40, id)
-            shot := Look(id)
-            if ScreenKind(shot) != "scope" {
-                if !InScope(id)
-                    return -1
-                continue
-            }
-            if Abs(PresentMark(shot) - mark) > 0.03 and Abs(PresentMark(Look(id)) - mark) > 0.03 {
-                Say("The present is gone")
-                return 0
-            }
-            ; it blinks, and an animal can walk in front of it
-            found := FindPresent(shot)
-            loop A_Index = 1 ? 4 : 0 {
-                if found
-                    break
-                Pause2(110, id)
-                found := FindPresent(Look(id))
-            }
-            if !found
-                continue
-            if !AimPresent(id)
-                continue
-            if !ShotHit(id) {
-                LogRun("Shot at the present, but nothing happened")
-                continue
-            }
-            if !(done := FinishPresent(id)) or done = "catch" {
-                ; that is a normal catch
-                hunts += 1, indexCheck := indexCheck or FillsMystery()
-                if !pickPresents.Value
-                    sinceEquip += 1, sinceSell += 1
-                Say("An animal took the shot. Total shots: " hunts)
-                if done = "catch" {
-                    ; no need to watch it
-                    rareShot := 0, caught := "", respawned := RespawnNow(id)
-                    SkipCatch(id)
-                    FinishCatch(id)
-                    respawned := false
-                }
-                return -1
-            }
-            presents += 1
-            Say("Got a present. Total presents: " presents)
-            return 1
-        }
-        ViewTo(0, 0, id)
-    }
-    Say("Did not find the present. Going on")
-    if lastShot
-        SaveMiss()
-    return zoomed ? 0 : "zoom"
-}
-
-; Puts the crosshair on it and shoots. Not while an animal walks in front of it
-; Is there a word of an animal near the crosshair? It does not matter which one
-AnyLabel(shot) {
-    ; a word is never higher than 22, but things in the farm that look like letters can be
-    for line in LetterLines(shot, shot.w // 2 - 230, shot.h // 2 - 190, 460, 230, 1)
-        if line.y1 - line.y0 <= 24
-            return true
-    return false
-}
-
-AimPresent(id) {
-    global presentWait
-    start := A_TickCount, lost := 0, quiet := 0, named := false, aimed := 0
-    while A_TickCount - start < 5000 {
-        now := A_TickCount, shot := Look(id)
-        if ScreenKind(shot) != "scope"
-            return false
-        if !(p := FindPresent(shot)) {
-            ; it was right here, so an animal is swimming or walking past it. Looking around takes longer than waiting
-            if (lost += 1) > 4 and !(aimed and now - aimed < 1500)
-                return false
-            Pause2(60, id)
-            continue
-        }
-        lost := 0, dx := p.x - 1280, dy := p.y - 684
-        Esp("aim", 600, [["ring", p.x, p.y, 16, 0, "", 0xFF4D4D], ["line", 1280, 684, p.x, p.y, "", 0xFF4D4D]], true)
-        if Abs(dx) > Max(12, p.w * 0.2) or Abs(dy) > Max(12, p.h * 0.2) {
-            MoveMouseBy(Round(dx / pxPerCount), Round(dy / pxPerCount), id)
-            Pause2(SettleTime, id)
-            continue
-        }
-        ; while an animal's word is anywhere near the crosshair the game shoots that animal, also when it stands next to
-        ; the present. Most walk on, so wait a bit. Not long, as a hit animal counts too and the present is still there
-        ; Its word comes and goes, so it has to be gone for a moment
-        aimed := now
-        if AnyLabel(shot)
-            quiet := 0, named := true
-        else if !quiet
-            quiet := now
-        if presentWait < 1500 and (!quiet or A_TickCount - quiet < (named ? 350 : 250)) {
-            Pause2(quiet ? 30 : 60, id)
-            ; this counts for the whole present, and not as time it could not aim
-            presentWait += A_TickCount - now, start += A_TickCount - now
-            continue
-        }
-        Check(id)
-        Click "Down"
-        Sleep ClickHold
-        Click "Up"
-        EspShot()
-        LogRun("Fired at the present, " Round(dx) ", " Round(dy) " pixels off, " Round(p.w) " wide, zoom " Round(ScopeZoom(shot), 3))
-        return true
-    }
-    return false
-}
-
-; Does it say "Luck x10" at the top, over a dark picture? That is how the catch of an animal starts, never a present
-LuckShows(shot) {
-    lit := 0, y := 250
-    while y <= 1200 {
-        x := 2050
-        while x <= 2520 {
-            if Brightest(At(shot, x, y)) > 175 and (lit += 1) > 12
-                return false
-            x += 47
-        }
-        y += 38
-    }
-    n := 0, y := 205
-    while y <= 265 {
-        x := 1000
-        while x <= 1560 {
-            c := At(shot, x, y), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
-            n += g > 190 and r > 90 and r < 190 and b > 40 and b < 150 and g - r > 60 and g - b > 90
-            x += 4
-        }
-        y += 4
-    }
-    return n >= 100
-}
-
-; Waits until the present is open and it is back in the scope. False = it is somewhere else, so it was an animal,
-; and "catch" = it was, and its catch has just started
-FinishPresent(id) {
-    start := A_TickCount, clicked := -9999, scopes := 0, homes := 0
-    while A_TickCount - start < 30000 {
-        shot := Look(id), kind := ScreenKind(shot)
-        scopes := kind = "scope" and ZoomBar(shot) ? scopes + 1 : 0
-        if scopes >= 3
-            return true
-        if kind = "movie" and LuckShows(shot)
-            return "catch"
-        homes := kind = "home" and PawButton(shot) ? homes + 1 : 0
-        if homes >= 3
-            return false
-        ; an animal was in the way after all
-        if kind = "movie" and HasContinue(shot) and !PresentText(shot) {
-            FinishCatch(id)
-            return false
-        }
-        ; one click at a time and only while the text is there: a click in the scope would be a shot
-        if kind != "scope" and PresentText(shot) and A_TickCount - clicked > 700 {
-            Check(id)
-            Click "Down"
-            Sleep ClickHold
-            Click "Up"
-            clicked := A_TickCount
-        }
-        Pause2(40, id)
-    }
-    return InScope(id)
-}
-
-; Zooms until the knob is this far on the bar
-; The zoom like SteadyBar, but it goes on below 0. -1 when the bar cannot be read
-BarBelow(id) => (now := SteadyBar(id)) = 0 ? Max(-0.08, Min(0, zoomSeen.raw)) : now
-
-ZoomToMark(id, goal) {
-    static speed := 0.00065
-    goal := Max(KnobEnd + 0.004, Min(1, goal)), idle := 0, wheel := false
-    now := BarBelow(id)
-    loop 16 {
-        if now < -0.5 {
-            LogRun("Cannot read the zoom bar in a window of " lastShot.w " x " lastShot.h)
-            return false
-        }
-        gap := goal - now
-        if Abs(gap) < 0.009 or (goal >= 0.99 and now >= 0.985)
-            return true
-        hold := Max(15, Min(1600, Round(Abs(gap) / speed * 0.95) - 18)) * (idle + 1)
-        ZoomStep(id, gap > 0, hold, wheel)
-        after := BarBelow(id), moved := Abs(after - now)
-        if after > -0.5 and !wheel and hold >= 150 and moved > 0.05
-            speed := Max(0.0003, Min(0.002, moved / hold))
-        idle := moved < 0.003 ? idle + 1 : 0
-        if idle >= 3
-            wheel := true
-        if idle >= 6
-            break
-        now := after
-    }
-    return now > -0.5 and Abs(goal - now) < 0.02
-}
-
-SteadyBar(id) {
-    last := -9
-    loop 12 {
-        Pause2(50, id)
-        now := ScopeZoom(Look(id))
-        if now >= 0 and Abs(now - last) < 0.004
-            break
-        last := now
-    }
-    return now
-}
-
-; The Presents macro: zooms out and in over all the zones, and gets every present that shows up. Returns the rarity when
-; it shot at a rare animal that was announced, and 0 when it is not in the scope any more
-PresentRounds(id) {
-    global phase, viewX, viewY
-    ReadyScope(id)
-    closer := false
-    loop {
-        phase := "Going down and up the zones until there is a present"
-        Say(phase "`nPresents: " presents)
-        if spawn {
-            if rank := TrySpawn(id)
-                return Max(0, rank)
-            continue
-        }
-        if SeesPresent() {
-            if TryPresent(id) < 0
-                return 0
-            ViewTo(0, 0, id)
-            continue
-        }
-        key := closer ? "w" : "s", start := A_TickCount, out := 0
-        Send "{" key " down}"
-        try {
-            loop {
-                Pause2(30, id)
-                shot := Look(id)
-                if ScreenKind(shot) != "scope" {
-                    if (out += 1) >= 5
-                        break
-                    continue
-                }
-                out := 0, now := ScopeZoom(shot)
-                if spawn or SeesPresent() or A_TickCount - start > 3000 or (closer ? now >= 0.99 : now >= 0 and now <= 0.006)
-                    break
-            }
-        } finally
-            Send "{" key " up}"
-        if out and !InScope(id)
-            return 0
-        if !spawn and !SeesPresent()
-            Pause2(600, id), closer := !closer
-    }
-}
-
-; Keeps a picture of a present it could not find, to see why
-SaveMiss() {
-    if recBox.Value and recDir != ""
-        try SaveJpeg(lastShot, A_ScriptDir "\" recDir "\present-" A_TickCount - startedAt ".jpg")
 }
 
 ; ---------- FINDING THE BUBBLE ----------
