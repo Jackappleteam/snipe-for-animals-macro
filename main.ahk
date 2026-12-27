@@ -10,7 +10,7 @@
 ;  Macros only look and click while Roblox is the active window.
 ; ============================================================
 
-Version := "1.7.5"     ; must be the same as the release on GitHub, or the update banner never goes away
+Version := "1.7.6"     ; must be the same as the release on GitHub, or the update banner never goes away
 
 ; Opened from inside the zip, Windows only takes this one file out of it, and nothing works without the others
 if !FileExist(A_ScriptDir "\animals.txt") {
@@ -41,6 +41,8 @@ SweepRows  := [60, 150, 240, 330] ; how far down to look, in pixels: far first, 
 SettleTime := 60       ; ms to wait after moving the scope
 AimBelow   := 60       ; pixels below the label to aim at
 GoldShare  := 0.3      ; a red thing with more yellow than this is a present, not a peppermint animal
+SantaBeat  := 29150    ; ms between two gift bombs of Santa in Subzero. Every server has its own moment, so it learns that
+SantaWait  := 4000     ; mystery hunt: wait for the gift bomb when it comes within this many ms, instead of shooting an animal without it
 LookLower  := 90       ; how much lower to look while the scope zooms in for the mystery hunt, in pixels
 PlaceId    := "134649509355224"    ; Snipe for Animals, to join it again
 RejoinWait := [5, 15, 30, 60, 120, 300, 600, 600, 900, 900]    ; seconds to wait before each try to join again
@@ -109,6 +111,14 @@ hunts := 0
 presents := 0          ; presents it got
 peppers := 0           ; peppermint animals it hit
 pepperShot := false    ; the last shot was at one
+santa := 0             ; between which two moments a gift bomb fell, or 0 when it does not know yet
+santaSeen := []        ; when it saw Santa in the sky, far enough to be almost at Subzero
+santaNear := 0         ; when it last saw him that far, on the way to Subzero
+santaNone := 0         ; when it last looked at Subzero without a peppermint animal in sight
+santaSaw := 0          ; and when with one
+santaOdd := 0          ; times in a row that one came at another moment than it thought
+santaMiss := 0         ; times in a row that it waited for nothing
+presentLater := false  ; peppermint animals go first, so it leaves presents alone until it looked in Subzero
 presentNot := 0        ; the one it could not find, so it does not keep trying
 presentWait := 0       ; how long it waited for animals next to this present, in ms
 sinceEquip := 0        ; shots since the best animals were last equipped
@@ -324,7 +334,7 @@ luckyUsed := IniRead(SettingsFile, "LuckySnipe", "LeftOn", 0) = 1
 tabPresents := MenuPart("area", "event", 206, 16, 275, 34, "Presents", { under: "bg", click: PickEvent })
 tabPepper := MenuPart("area", "event", 489, 16, 275, 34, "Peppermint", { under: "bg", click: PickEvent })
 tabPepper.val := IniRead(SettingsFile, "Menu", "EventTab", "Presents") = "Peppermint", tabPresents.val := !tabPepper.val
-pepperBox := MenuPart("switch", "peppermint", 220, 64, 530, 42, "Go for peppermint animals first", { note: "When one is in sight, it shoots that one before any other animal", click: Flip })
+pepperBox := MenuPart("switch", "peppermint", 220, 64, 530, 42, "Go for peppermint animals first", { note: "When one is in sight, it goes before any other animal and before presents", click: Flip })
 pepperBox.Value := IniRead(SettingsFile, "Peppermint", "On", 0)
 presentBox := MenuPart("switch", "presents", 220, 64, 530, 42, "Go for presents when seen", { note: "Leaves what it is doing, gets the present and then goes on where it was", click: Flip })
 presentBox.Value := IniRead(SettingsFile, "Presents", "On", 0)
@@ -532,6 +542,8 @@ BeginMacro() {
     spawn := 0, spawnTold := [], chased := 0, rareShot := 0, rangeNow := 0
     clicks := 0
     global peppers := 0, pepperShot := false
+    global presentLater := false
+    ForgetSanta()
     hunts := 0, presents := 0, presentNot := 0, sinceEquip := 0, equipFails := 0, sinceSell := 0, sellFails := 0
     runId += 1
     startedAt := A_TickCount
@@ -842,7 +854,7 @@ DrawBackdrop() {
         art.Write(tabPepper.val ? "Peppermint animals" : "Christmas presents", 220, 186, 500, 24, 14, c.text, true)
         if tabPepper.val
             art.Write("Only for Mystery hunt, in the Subzero area", 220, 120, 530, 34, 14, c.text)
-        for i, line in tabPepper.val ? ["Santa drops gift bombs. An animal that gets hit turns red and white.", "When Mystery hunt gets to Subzero, it looks for one first. It never waits.", "Is there more than one? Then a mystery one goes first.", "Only want peppermints? Pick Events on the Macro page."] : ["A small present next to the zoom bar shows that there is one, and where.", "The macro zooms to it, shoots it and waits until it is open.", "You stay in the scope, so the hunt goes on right away.", "Only want presents? Pick Events on the Macro page."] {
+        for i, line in tabPepper.val ? ["Santa drops gift bombs. An animal that gets hit turns red and white.", "When Mystery hunt gets to Subzero, it looks for one first.", "Is a gift bomb about to fall? Then it waits up to a few seconds for it.", "Only want peppermints? Pick Events on the Macro page."] : ["A small present next to the zoom bar shows that there is one, and where.", "The macro zooms to it, shoots it and waits until it is open.", "You stay in the scope, so the hunt goes on right away.", "Only want presents? Pick Events on the Macro page."] {
             art.Dot(232, 230 + (i - 1) * 36, 12, c.field), art.Write(i, 220, 218 + (i - 1) * 36, 24, 24, 12, c.text, true, 1)
             art.Write(line, 256, 218 + (i - 1) * 36, 490, 24, 14, c.text)
         }
@@ -2659,7 +2671,7 @@ HuntRounds(id) {
             if !rareShot
                 SkipCatch(id)
             ; it stands with its back to the line when it comes back, so already hold the key to walk there
-            if respawned
+            if held := respawned
                 Send "{" WalkKey " down}"
             LogScan(rank)
             Say("Shot " (RankNames[rank] ~= "^[AEIU]" ? "an " : "a ") RankNames[rank] ". Total shots: " hunts (seen.Length ? "`nSaw: " ListText(seen) : ""))
@@ -2667,7 +2679,7 @@ HuntRounds(id) {
             atHome := FinishCatch(id)
             ; it can come back right at the line, and then the hunt opens before home was seen. In the scope this
             ; key zooms out, so it must not stay down
-            if respawned and !atHome
+            if held and !atHome
                 Send "{" WalkKey " up}"
             landed := true
             TellCatch()
@@ -2848,6 +2860,7 @@ LoadGame(id) {
     global huntWin, pxPerCount, walkSide, openFirst
     ; another server, where that animal is not
     global spawn := 0, chased := 0, rareShot := 0, rangeNow := 0
+    ForgetSanta()
     Say("Opening Snipe for Animals...")
     try OpenGame()
     catch
@@ -4803,7 +4816,7 @@ SkipCatch(id) {
 
 ; Waits until the catch is over. Returns true when you are back home and can walk
 FinishCatch(id) {
-    global caught
+    global caught, respawned
     start := A_TickCount, movie := false, homeSince := 0, clicked := -9999, asked := 0, lastRead := "", scopes := 0
     loop {
         shot := Look(id)
@@ -4814,6 +4827,12 @@ FinishCatch(id) {
             return
         if kind = "movie" {
             movie := true
+            ; this catch cannot be skipped. The reset still ends it, but then the game puts you where a catch always
+            ; does, and not close to the line
+            if respawned and A_TickCount - start > 700 and LuckShows(shot) {
+                LogRun("This catch cannot be skipped")
+                respawned := false
+            }
             if HasContinue(shot) {
                 ; the name appears letter by letter, so it counts when it reads the same twice. This early
                 ; the text still says CLICK TO SKIP, which the game offers for most animals
@@ -7219,7 +7238,10 @@ ScopeZoom(shot) {
         if most >= look[3] {
             zoomSeen.at := A_TickCount
             zoomSeen.raw := (KnobLow - sum / n + 37) / (KnobLow - KnobHigh)
-            return zoomSeen.zoom := Max(0, Min(1, zoomSeen.raw))
+            zoomSeen.zoom := Max(0, Min(1, zoomSeen.raw))
+            if WantsPeppermint()
+                NoteSanta(shot, zoomSeen.zoom)
+            return zoomSeen.zoom
         }
     }
     zoomSeen.at := A_TickCount, zoomSeen.zoom := -1
@@ -7251,7 +7273,7 @@ OpenedStraight(id) {
 ; out and straight, and then the game zooms in to max range by itself. Pressing S stops that, so
 ; it does that when the zone comes by. Returns false if the scope did not open straight
 GoToIndexZone(id) {
-    global viewX, viewY, zoneFloor
+    global viewX, viewY, zoneFloor, presentLater := WantsPeppermint()
     if viewX or viewY {
         ; after a miss: back to where the scope was before looking around
         MoveMouseBy(-viewX, -viewY, id)
@@ -8311,6 +8333,17 @@ FindForIndex(id) {
             return Max(0, rank)
         if rank := TryPeppermint(id, sweep = 1)
             return Max(0, rank)
+        if presentLater {
+            ; none there, so now the present can go. There can be one when it gets back
+            global presentLater := false
+            if SeesPresent() {
+                if TryPresent(id) < 0
+                    return 0
+                Say(phase)
+                if rank := TryPeppermint(id, true)
+                    return Max(0, rank)
+            }
+        }
         if rank := VisitMoving(id, turn)
             return Max(0, rank)
         if rank := VisitThings(id, turn, visited)
@@ -8528,6 +8561,17 @@ TryPeppermint(id, first) {
         list := Peppermints(lastShot)
     if !list.Length and first and ScreenKind(Look(id)) = "scope"
         list := Peppermints(lastShot)
+    if first and nowSees = "scope" {
+        LearnSanta(list.Length, A_TickCount)
+        LearnFromSanta(A_TickCount)
+        if !list.Length and SantaComes(A_TickCount) {
+            list := WaitForSanta(id)
+            if spawn
+                return TrySpawn(id)
+            if nowSees != "scope" and !InScope(id)
+                return -1
+        }
+    }
     if !list.Length
         return 0
     if rank := AimPeppermint(id, list) {
@@ -8537,6 +8581,181 @@ TryPeppermint(id, first) {
     }
     lost += 1
     return 0
+}
+
+; Santa himself is above the picture when he is over Subzero, but he always takes just as long to come back. So it
+; remembers when animals turned red, and that tells when the next gift bomb falls
+ForgetSanta() {
+    global santa := 0, santaSeen := [], santaNear := 0, santaNone := 0, santaSaw := 0, santaOdd := 0, santaMiss := 0
+}
+
+; seen = is there a peppermint animal in Subzero now? The bomb fell after the last look without one. They are gone
+; after about 10 seconds, so it is never long ago
+LearnSanta(seen, now) {
+    global santa, santaNone, santaSaw, santaOdd, santaMiss
+    if !seen {
+        santaNone := now
+        return
+    }
+    ; still the same one
+    if santaSaw and now - santaSaw < 4000
+        return
+    santaSaw := now, from := Max(santaNone - 700, now - 14000), to := now + 300
+    if santa {
+        turns := Round((from + to - santa.from - santa.to) / 2 / SantaBeat), more := turns * SantaBeat, unsure := Abs(turns) * 60
+        a := Max(from, santa.from + more - unsure), b := Min(to, santa.to + more + unsure)
+        if a > b + 500 {
+            ; one that walked into sight later says nothing. Twice in a row means it was wrong before
+            if (santaOdd += 1) < 2
+                return
+        } else
+            from := Min(a, b), to := Max(a, b)
+    }
+    santaOdd := 0
+    ; he is not exact to the second
+    if to - from < 1200
+        middle := (from + to) / 2, from := middle - 600, to := middle + 600
+    if !santa or santa.to - santa.from > 3000 and to - from <= 3000
+        LogRun("Gift bombs: knows when they fall, within " Round((to - from) / 1000, 1) " s")
+    santa := { from: from, to: to }
+}
+
+; Santa flies over the zones, turns around past the middle and drops the gift bomb for Subzero there. So when he is
+; still in the sky ahead with the scope zoomed in this far, it falls within a few seconds, or it just did
+NoteSanta(shot, zoom) {
+    static last := 0
+    if zoom < 0.38 or zoom > 0.97 or A_TickCount - last < 30 or !SantaAhead(shot, viewX * pxPerCount, viewY * pxPerCount)
+        return
+    last := A_TickCount, santaSeen.Push(last)
+    if santaSeen.Length > 60
+        santaSeen.RemoveAt(1)
+}
+
+; Is he in the sky ahead? He is gold, orange and red, right above the middle, and with only dark blue sky around him.
+; right and down = how far the scope is turned, in pixels
+SantaAhead(shot, right := 0, down := 0) {
+    static step := 4
+    s := shot.w / 2560, t := shot.h / 1369, middle := Round(1280 - right), low := Round(684 - down - 90), cells := Map(), y := 376
+    while y < low {
+        x := middle - 100
+        while x < middle + 100 {
+            c := NumGet(shot.bits + (Round(y * t) * shot.w + Round(x * s)) * 4, "uint"), r := (c >> 16) & 255
+            if r > 150 and r - (c & 255) > 60 and r - ((c >> 8) & 255) > 20 {
+                key := (y // 20) * 1000 + x // 20
+                if !cells.Has(key)
+                    cells[key] := []
+                cells[key].Push([x, y])
+            }
+            x += step
+        }
+        y += step
+    }
+    for key in [cells*] {
+        if !cells.Has(key)
+            continue
+        todo := [key], n := 0, x0 := 9999, x1 := 0, y0 := 9999, y1 := 0
+        while todo.Length {
+            k := todo.Pop()
+            if !cells.Has(k)
+                continue
+            for p in cells.Delete(k)
+                n += 1, x0 := Min(x0, p[1]), x1 := Max(x1, p[1]), y0 := Min(y0, p[2]), y1 := Max(y1, p[2])
+            for d in [-1001, -1000, -999, -1, 1, 999, 1000, 1001]
+                todo.Push(k + d)
+        }
+        ; gifts fall down from him, and those are smaller and lower
+        if n < 6 or x1 - x0 < 8 or x1 - x0 > 80 or y1 - y0 > 70 or Abs((x0 + x1) / 2 - middle) > 60 or low + 90 - (y0 + y1) / 2 < 115
+            continue
+        sky := 0
+        for p in [[x0 - 24, y0 - 8], [x1 + 24, y0 - 8], [(x0 + x1) / 2, y0 - 24], [x0 - 24, y0 - 24], [x1 + 24, y0 - 24], [x0 - 30, y1], [x1 + 30, y1]] {
+            c := At(shot, p[1], p[2]), b := c & 255
+            sky += b > 90 and b - ((c >> 16) & 255) > 60 and b - ((c >> 8) & 255) > 20
+        }
+        if sky >= 5
+            return true
+    }
+    return false
+}
+
+; Learns from seeing him on the way here. Seeing an animal turn red is more exact, so after that this is not needed
+LearnFromSanta(now) {
+    global santa, santaSeen, santaNear
+    looks := 0, last := 0
+    for seenAt in santaSeen
+        if now - seenAt < 6000
+            looks += 1, last := seenAt
+    santaSeen := []
+    if looks < 2
+        return
+    santaNear := now
+    from := last - 1000, to := last + 5000
+    if santa {
+        turns := Round((from + to - santa.from - santa.to) / 2 / SantaBeat), more := turns * SantaBeat, unsure := Abs(turns) * 60
+        a := Max(from, santa.from + more - unsure), b := Min(to, santa.to + more + unsure), fits := a <= b
+        LogRun("Santa is ahead (" looks " looks). The gift bomb was expected in " Round(((santa.from + santa.to) / 2 + more - now) / 1000, 1) " s" (fits ? "" : ", that does not fit"))
+        if santa.to - santa.from <= 3000
+            return
+        if fits
+            from := a, to := b
+    } else
+        LogRun("Santa is ahead (" looks " looks), so a gift bomb falls soon")
+    if to - from < 1200
+        middle := (from + to) / 2, from := middle - 600, to := middle + 600
+    santa := { from: from, to: to }
+}
+
+; Until when to wait for the next gift bomb, or 0 when it is not about to fall
+SantaComes(now) {
+    if !santa
+        return 0
+    turns := Ceil((now - (santa.from + santa.to) / 2) / SantaBeat), unsure := turns * 60
+    middle := (santa.from + santa.to) / 2 + turns * SantaBeat, half := (santa.to - santa.from) / 2 + unsure
+    ; with him in sight it is worth waiting a bit longer
+    if half <= 1500
+        return middle - now <= SantaWait + (santaNear and now - santaNear < 1000 ? 2500 : 0) ? Round(middle + half) : 0
+    ; it only knows about when. Seeing one fall tells exactly, so it is worth a longer wait, but not again and again
+    if santaMiss >= 2
+        return middle - now <= SantaWait and half <= 5600 ? Round(middle + half) : 0
+    if middle + half - SantaBeat > now
+        middle -= SantaBeat
+    return middle - half - now <= 2000 and middle + half - now <= 12000 ? Round(middle + half) : 0
+}
+
+; Waits for the gift bomb that is about to fall. Returns the animals that turned red, if any
+WaitForSanta(id) {
+    global santa, santaMiss
+    start := A_TickCount, end := SantaComes(start) + 700, turn := 0, list := [], low := viewY * pxPerCount
+    LogRun("A gift bomb falls within " Round((end - start) / 1000, 1) " s. Waiting for it")
+    Say("Santa is almost here. Waiting for a peppermint animal...")
+    loop {
+        if ScreenKind(Look(id)) != "scope" {
+            if !InScope(id)
+                return []
+            continue
+        }
+        if spawn
+            return []
+        if (list := Peppermints(lastShot)).Length {
+            LearnSanta(true, A_TickCount), santaMiss := 0
+            LogRun("There it is, after " (A_TickCount - start) " ms")
+            return list
+        }
+        LearnSanta(false, A_TickCount)
+        if A_TickCount > end {
+            ; it can have fallen at a side that is not in sight
+            if (turn += 1) > 2
+                break
+            ViewTo([-260, 260][turn], low, id)
+            Pause2(SettleTime, id)
+        }
+        Pause2(40, id)
+    }
+    ViewTo(0, low, id)
+    LogRun("No peppermint after " (A_TickCount - start) " ms")
+    ; some gift bombs hit nothing, but not that many in a row
+    if (santaMiss += 1) >= 4
+        LogRun("Gift bombs: forgets when they fall"), ForgetSanta()
+    return []
 }
 
 ; Pieces of the scope with peppermint colors, in a 2560 x 1369 picture. Each has x, y, w, h and n, how many red spots
@@ -8587,9 +8806,10 @@ RedThings(shot, top, bottom, reach := 600) {
 
 ; The animals on the ground with the mutation, the most red one first. A present is just as red, and pale pink when it
 ; blinks, but it has a yellow bow and ribbon, and the peppermint is only red and white
-Peppermints(shot) {
+; top = from where to look down
+Peppermints(shot, top := 560) {
     list := [], drawn := [], box := "", bits := shot.bits, s := shot.w / 2560, t := shot.h / 1369
-    for q in RedThings(shot, 560, 1270) {
+    for q in RedThings(shot, top, 1270) {
         if q.n < 18 or q.w > 900
             continue
         if box = ""
@@ -8740,8 +8960,10 @@ FollowRed(id, spot, only) {
             continue
         }
         x := viewX * pxPerCount, y := viewY * pxPerCount, near := 0
-        for q in Peppermints(shot)
-            if (q.far := Abs(q.x + x - spot.x) + Abs(q.y + y - spot.y)) < 330 and (!near or q.far < near.far)
+        ; the first time a big one can have been half out of sight, and then its middle is somewhere else
+        ; a close one is tall, and without its upper half this would look at its feet
+        for q in Peppermints(shot, 380)
+            if (q.far := Abs(q.x + x - spot.x) + Abs(q.y + y - spot.y)) < Max(330, looks ? 0 : (q.w + q.h) * 0.55) and (!near or q.far < near.far)
                 near := q
         if !near {
             if (missed += 1) > 5
@@ -8751,7 +8973,8 @@ FollowRed(id, spot, only) {
         missed := 0, looks += 1
         if lastAt
             speed := Max(-0.35, Min(0.35, (near.x + x - lastX) / Max(60, at - lastAt))) * 0.6 + speed * 0.4
-        spot.x := lastX := near.x + x, spot.y := near.y + y, lastAt := at
+        ; of a very tall one the word is behind the texts at the top, so look at its back then
+        spot.x := lastX := near.x + x, spot.y := near.y + y - Min(near.h * 0.3, Max(0, near.h - 450) / 2), lastAt := at
         label := FindLabel(shot)
         ; the game shoots the animal whose word shows, so that word has to be the one above the red
         if label and Abs(label.x * 2560 / shot.w - near.x) <= Max(70, near.w * 0.4) and Abs(near.x - 1280) <= Max(60, near.w * 0.4) {
@@ -9042,7 +9265,7 @@ WantsPresents() => OnlyPresents() or ForBoth() or (presentBox.Value and presentM
 ; Is there one in the last picture that it can get to?
 SeesPresent() {
     global presentNot
-    if !WantsPresents() or !lastShot or nowSees != "scope" or (mark := PresentMark(lastShot)) < -0.5
+    if presentLater or !WantsPresents() or !lastShot or nowSees != "scope" or (mark := PresentMark(lastShot)) < -0.5
         return false
     ; it did not find this one a moment ago
     if presentNot and A_TickCount < presentNot.until and Abs(presentNot.mark - mark) < 0.02
@@ -9089,7 +9312,7 @@ TryPresent(id) {
 
 ; Zooms to it, looks for it, shoots it and waits until it is open. 1 = got it, 0 = did not, -1 = out of the scope
 GetPresent(id, mark) {
-    global presents, phase, hunts, sinceEquip, sinceSell, indexCheck, presentWait := 0
+    global presents, phase, hunts, sinceEquip, sinceSell, indexCheck, rareShot, caught, respawned, presentWait := 0
     phase := "Going for a present", zoomed := false
     Say(phase "...")
     ViewTo(0, 0, id)
@@ -9127,12 +9350,19 @@ GetPresent(id, mark) {
                 LogRun("Shot at the present, but nothing happened")
                 continue
             }
-            if !FinishPresent(id) {
+            if !(done := FinishPresent(id)) or done = "catch" {
                 ; that is a normal catch
                 hunts += 1, indexCheck := indexCheck or FillsMystery()
                 if !pickPresents.Value
                     sinceEquip += 1, sinceSell += 1
                 Say("An animal took the shot. Total shots: " hunts)
+                if done = "catch" {
+                    ; no need to watch it
+                    rareShot := 0, caught := "", respawned := RespawnNow(id)
+                    SkipCatch(id)
+                    FinishCatch(id)
+                    respawned := false
+                }
                 return -1
             }
             presents += 1
@@ -9203,7 +9433,33 @@ AimPresent(id) {
     return false
 }
 
-; Waits until the present is open and it is back in the scope. False = it is somewhere else, so it was an animal
+; Does it say "Luck x10" at the top, over a dark picture? That is how the catch of an animal starts, never a present
+LuckShows(shot) {
+    lit := 0, y := 250
+    while y <= 1200 {
+        x := 2050
+        while x <= 2520 {
+            if Brightest(At(shot, x, y)) > 175 and (lit += 1) > 12
+                return false
+            x += 47
+        }
+        y += 38
+    }
+    n := 0, y := 205
+    while y <= 265 {
+        x := 1000
+        while x <= 1560 {
+            c := At(shot, x, y), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+            n += g > 190 and r > 90 and r < 190 and b > 40 and b < 150 and g - r > 60 and g - b > 90
+            x += 4
+        }
+        y += 4
+    }
+    return n >= 100
+}
+
+; Waits until the present is open and it is back in the scope. False = it is somewhere else, so it was an animal,
+; and "catch" = it was, and its catch has just started
 FinishPresent(id) {
     start := A_TickCount, clicked := -9999, scopes := 0, homes := 0
     while A_TickCount - start < 30000 {
@@ -9211,6 +9467,8 @@ FinishPresent(id) {
         scopes := kind = "scope" and ZoomBar(shot) ? scopes + 1 : 0
         if scopes >= 3
             return true
+        if kind = "movie" and LuckShows(shot)
+            return "catch"
         homes := kind = "home" and PawButton(shot) ? homes + 1 : 0
         if homes >= 3
             return false
