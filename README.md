@@ -12,14 +12,18 @@ A macro that plays the Roblox game **Snipe for Animals** for you. It watches you
 
 **Mystery hunt** goes after Mystery animals and has two styles. You can farm one area, where it shoots the first animal it finds, over and over. Or let it fill your mystery index: it looks up which one you miss first, farms that area until it is caught and then goes on with the next one.
 
+**Leaderboard** is for climbing the leaderboard. It walks to the line and clicks nonstop until it hits something, no matter what, and then goes again. Use the Bandit Six gun and be in one of the two middle bases.
+
 **Shooting range** walks into your shooting range and clicks the purple x2 bubbles for you.
+
+**Event** farms the Goblin Mine. Walk into the mine yourself and start it there. It melts the gold until your tank is full, presses it into coins and keeps doing that until the mine closes. It never buys anything.
 
 You can also have it:
 
 - equip your best animals every few shots
 - sell everything in your backpack every few shots (it always equips your best ones first)
 - open the game by itself, and rejoin if you get disconnected
-- go for rare spawns: when the game announces one, any macro can stop, hunt it and then go on. You pick which macros and which rarities
+- go for rare spawns: when the game announces one, any macro except Leaderboard and Event can stop, hunt it and then go on. You pick which macros and which rarities
 - use a Lucky Snipe on those, and turn it off again afterwards
 - send its log, rare spawns and a picture of the catch to your Discord, and mention a user or role for each rarity
 - draw boxes around whatever it sees and aims at, which is fun to watch (that's Advanced mode)

@@ -10,7 +10,7 @@
 ;  Macros only look and click while Roblox is the active window.
 ; ============================================================
 
-Version := "1.7.8"     ; must be the same as the release on GitHub, or the update banner never goes away
+Version := "1.8.0"     ; must be the same as the release on GitHub, or the update banner never goes away
 
 ; Opened from inside the zip, Windows only takes this one file out of it, and nothing works without the others
 if !FileExist(A_ScriptDir "\animals.txt") {
@@ -40,6 +40,10 @@ SweepStep  := 70       ; pixels between looks
 SweepRows  := [60, 150, 240, 330] ; how far down to look, in pixels: far first, then nearer
 SettleTime := 60       ; ms to wait after moving the scope
 AimBelow   := 60       ; pixels below the label to aim at
+MineReach  := 0.47     ; how far the flame of the Goblin Mine goes. 1 = as far as the camera is from your character
+MineMelt   := 1650     ; how long gold needs to melt, in ms
+MineTilt   := 46       ; how far the camera looks down in the mine, in degrees
+MineTurn   := 0.42     ; how many degrees the camera turns for every step of the mouse. It measures this itself when it starts
 LookLower  := 90       ; how much lower to look while the scope zooms in for the mystery hunt, in pixels
 PlaceId    := "134649509355224"    ; Snipe for Animals, to join it again
 RejoinWait := [5, 15, 30, 60, 120, 300, 600, 600, 900, 900]    ; seconds to wait before each try to join again
@@ -105,6 +109,41 @@ aimedAt := 0           ; when it last aimed at an animal
 popupAt := 0           ; when a window that got in the way was last closed
 runId := 0
 hunts := 0
+laps := { from: 0, took: 0, sum: 0, count: 0 }   ; the stopwatch: from one catch to the next, or from one full tank to the next
+pressed := 0           ; full tanks it pressed into coins in the Goblin Mine
+mineYaw := 0           ; where the camera looks in the mine, in degrees from where it started
+mineX := 0, mineY := 0 ; where you are in the mine, seen from where it started
+mineSpeed := 0.5       ; how fast you walk there, measured while walking
+mineWalk := 0          ; when it last added up how far it walked
+mineMap := []          ; the gold it knows, with its place
+mineBad := []          ; places where gold did not melt: too high, or behind something
+mineWalls := []        ; where it walked against something
+mineAway := false       ; it just used the press
+mineIn := []           ; where it was in the mine in the last seconds
+mineBack := false      ; it is walking back into the mine
+mineOut := ""          ; the direction of the entrance, right after it walked out there
+mineBurn := 0           ; the rock that burns right now
+mineGold := []          ; all the gold of the map, and what it knows about it
+mineHot := 0            ; the gold of the map that burned last
+mineLost := 0           ; so many looks the lights on the floor were not where they have to be
+mineHop := -99999       ; when it jumped last
+mineFits := 0           ; how many lights fitted in the last look
+mineDue := 0            ; and how many should have been there
+mineDoubt := 0          ; for how long less fitted than it should, in milliseconds
+mineWentX := 0, mineWentY := 0   ; how far it thinks it walked since it last saw where it is
+mineInWall := false       ; whether the camera is inside a wall right now
+mineChecks := []        ; the lights it found in the last seconds, and how many should have been there
+mineEmpty := 0.5          ; with less than this in the tank it was pressed
+mineSure := 0           ; when it last saw from two rocks where it is
+minePlan := []          ; the gold it goes to, in this order
+mineTurnKnown := false  ; it measured how far the camera turns
+mineCam := { off: false, flat: 0, looks: 0, few: 0, at: 0 }   ; is the camera of the mine still the way it set it?
+mineZone := 0           ; where the press is, with the steps around it
+mineGainAt := 0         ; when the number above the tank changed last
+mineLit := 0           ; when the flame was on last
+mineAimX := 960, mineAimY := 400   ; where it goes to in the picture
+minePicture := 0          ; the number of the last picture that was put on the map
+mineSeen := 0          ; when it last saw the tank
 sinceEquip := 0        ; shots since the best animals were last equipped
 equipFails := 0
 sinceSell := 0         ; shots since the backpack was last sold
@@ -203,12 +242,14 @@ stopBtn.Enabled := false
 status := MenuPart("text", "all", 220, 396, 530, 56, "Ready", { size: 13 })
 
 ; --- macro page
-pickHunt := MenuPart("mode", "macro", 206, 16, 135, 64, "Hunt animals", { under: "bg", note: "Shoots the rarest", click: (*) => PickMacro(pickHunt) })
-pickIndex := MenuPart("mode", "macro", 347, 16, 120, 64, "Index hunt", { under: "bg", note: "Fills your index", click: (*) => PickMacro(pickIndex) })
-pickMystery := MenuPart("mode", "macro", 473, 16, 138, 64, "Mystery hunt", { under: "bg", note: "One area or index", click: (*) => PickMacro(pickMystery) })
-pickRange := MenuPart("mode", "macro", 617, 16, 147, 64, "Shooting range", { under: "bg", note: "Clicks purple x2", click: (*) => PickMacro(pickRange) })
+pickHunt := MenuPart("mode", "macro", 206, 16, 184, 31, "Hunt animals", { under: "bg", click: (*) => PickMacro(pickHunt) })
+pickIndex := MenuPart("mode", "macro", 393, 16, 184, 31, "Index hunt", { under: "bg", click: (*) => PickMacro(pickIndex) })
+pickMystery := MenuPart("mode", "macro", 580, 16, 184, 31, "Mystery hunt", { under: "bg", click: (*) => PickMacro(pickMystery) })
+pickLeader := MenuPart("mode", "macro", 206, 49, 184, 31, "Leaderboard", { under: "bg", click: (*) => PickMacro(pickLeader) })
+pickRange := MenuPart("mode", "macro", 393, 49, 184, 31, "Shooting range", { under: "bg", click: (*) => PickMacro(pickRange) })
+pickEvent := MenuPart("mode", "macro", 580, 49, 184, 31, "Event: Goblin Mine", { under: "bg", click: (*) => PickMacro(pickEvent) })
 ; the mode you picked last time, so it is still picked after F8 or an update
-picks := Map("Hunt", pickHunt, "Index", pickIndex, "Mystery", pickMystery, "Range", pickRange)
+picks := Map("Hunt", pickHunt, "Index", pickIndex, "Mystery", pickMystery, "Leader", pickLeader, "Range", pickRange, "Event", pickEvent)
 picks.Get(IniRead(SettingsFile, "Menu", "Mode", "Hunt"), pickHunt).Value := 1
 allBtn := MenuPart("button", "rarity", 622, 100, 60, 28, "All", { size: 12, click: (*) => SetAllRanks(1) })
 noneBtn := MenuPart("button", "rarity", 690, 100, 60, 28, "None", { size: 12, click: (*) => SetAllRanks(0) })
@@ -414,9 +455,11 @@ SetState(newState, message) {
     idle := newState = "idle"
     startBtn.Enabled := idle
     pickRange.Enabled := idle
+    pickEvent.Enabled := idle
     pickHunt.Enabled := idle
     pickIndex.Enabled := idle
     pickMystery.Enabled := idle
+    pickLeader.Enabled := idle
     for btn in [styleFarm, styleFill, areaBtns*]
         btn.Enabled := idle
     for box in rankBoxes
@@ -456,9 +499,10 @@ StartMacro() {
     if starting or state != "idle" or updateBusy
         return
     starting := true
-    try
-        BeginMacro()
-    finally {
+    try {
+        if !pickLeader.Value or LeaderReady()
+            BeginMacro()
+    } finally {
         starting := false
         ; it did not start, so the menu comes back if it was minimized for it
         if state = "idle"
@@ -466,8 +510,23 @@ StartMacro() {
     }
 }
 
+; The Leaderboard macro needs one gun, and catches the most from a middle base. It says that before every start. OK starts it
+LeaderReady() {
+    ; a message that belongs to a minimized menu would be hidden with it
+    owner := DllCall("IsWindowVisible", "ptr", ui.Hwnd) and WinGetMinMax(ui) != -1 ? " Owner" ui.Hwnd : ""
+    answer := MsgBox("For the most catches with the Leaderboard macro:`n`n"
+        . "1. Use the Bandit Six gun`n"
+        . "2. Be in one of the two middle bases`n`n"
+        . "All set? Click OK to start.", "Before you start", "OKCancel Icon! 0x40000" owner)
+    ; F8 or an update can have come in while the message was open
+    if answer = "OK"
+        return starting and state = "idle" and !updateBusy
+    status.Text := "Equip the Bandit Six and be in a middle base, then press Start"
+    return false
+}
+
 BeginMacro() {
-    global spawn, spawnTold, chased, rareShot, rangeNow, viewOff, clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots, unlocked, openFirst, needReset
+    global spawn, spawnTold, chased, rareShot, rangeNow, viewOff, clicks, startedAt, runId, hunts, recDir, recFiles, recCount, recAt, lastShot, walkSide, sinceEquip, equipFails, sinceSell, sellFails, huntWin, indexZone, indexNeed, indexCheck, indexDone, indexShots, unlocked, openFirst, needReset, pressed
     if pickHunt.Value and !AnyAllowed() {
         status.Text := "Tick at least one rarity first"
         return
@@ -491,14 +550,19 @@ BeginMacro() {
         }
         open := where = "home"
     }
+    if open and pickEvent.Value {
+        status.Text := "Go into the Goblin Mine first, then press Start"
+        return
+    }
     openFirst := open
     needReset := false
     viewOff := false
     spawn := 0, spawnTold := [], chased := 0, rareShot := 0, rangeNow := 0
-    clicks := 0
+    clicks := 0, pressed := 0
     hunts := 0, sinceEquip := 0, equipFails := 0, sinceSell := 0, sellFails := 0
     runId += 1
     startedAt := A_TickCount
+    laps.from := startedAt, laps.took := laps.sum := laps.count := 0
     recDir := "", recFiles := [], recCount := 0, recAt := 0, lastShot := 0, walkSide := ""
     huntWin := WinExist(Roblox)
     ; when it starts inside the scope it has not seen the mystery index yet, so then the area of last time
@@ -510,7 +574,7 @@ BeginMacro() {
         StayAwake(false)
         return
     }
-    SetState("running", open ? "Opening Snipe for Animals..." : pickRange.Value ? "Starting the shooting range..." : pickIndex.Value ? "Starting the index hunt..." : pickMystery.Value ? "Starting the mystery hunt..." : "Starting the hunt...")
+    SetState("running", open ? "Opening Snipe for Animals..." : pickRange.Value ? "Starting the shooting range..." : pickEvent.Value ? "Starting in the Goblin Mine..." : pickIndex.Value ? "Starting the index hunt..." : pickMystery.Value ? "Starting the mystery hunt..." : pickLeader.Value ? "Going for the leaderboard..." : "Starting the hunt...")
     if covered
         AddLog("Menu minimized. F7 stops the macro")
     SetTimer Hunt, -400
@@ -535,7 +599,7 @@ StopAll(message := "") {
 }
 
 ; What the macro has done so far
-Tally() => pickRange.Value ? "x2 clicked: " clicks : "Shots: " hunts
+Tally() => pickRange.Value ? "x2 clicked: " clicks : pickEvent.Value ? "Tanks pressed: " pressed : "Shots: " hunts
 
 ; F8: while a macro runs or starts, it lets go of everything and opens the macro again, so the menu
 ; is ready. With nothing running it closes the macro
@@ -625,10 +689,9 @@ class MenuPart {
                 art.Write(this.label, 16, 0, w - 20, h, 14, this.val ? c.text : c.dim, this.val)
             case "mode":
                 art.Box(0, 0, w, h, 10, fade(this.hover and this.on ? MixColor(c.card, c.text, 0.06) : c.card), fade(this.val ? c.accent : c.line), this.val ? 2 : 1)
-                art.Dot(13, 22, 6.5, fade(this.val ? c.accent : c.dim))
-                art.Dot(13, 22, this.val ? 2.8 : 5, fade(this.val ? 0xFFFFFF : c.card))
-                art.Write(this.label, 23, 11, w - 24, 22, 13, fade(c.text), true)
-                art.Write(this.more.note, 10, 35, w - 12, 20, 12, fade(c.dim))
+                art.Dot(18, h / 2, 6.5, fade(this.val ? c.accent : c.dim))
+                art.Dot(18, h / 2, this.val ? 2.8 : 5, fade(this.val ? 0xFFFFFF : c.card))
+                art.Write(this.label, 32, 0, w - 34, h, 13, fade(c.text), true)
             case "area":
                 art.Box(0, 0, w, h, 8, fade(field), this.val ? fade(c.accent) : "", 2)
                 art.Write(this.label, 0, 0, w, h, 13, fade(this.val ? c.text : c.dim), this.val, 1)
@@ -806,7 +869,7 @@ DrawBackdrop() {
         art.Box(206, 190, 558, 170, 10, c.card), art.Box(220, 242, 400, 34, 8, c.field)
         art.Write("Mention", 220, 288, 100, 34, 14, c.text, true)
         art.Box(326, 288, 206, 34, 8, c.field), art.Box(544, 288, 206, 34, 8, c.field)
-    } else if !pickRange.Value {
+    } else if HuntsAnimals() {
         art.Box(206, 92, 558, 178, 10, c.card), art.Box(206, 282, 220, 92, 10, c.card)
         if pickMystery.Value {
             art.Write("Style", 220, 100, 100, 24, 14, c.text, true)
@@ -816,6 +879,10 @@ DrawBackdrop() {
         } else if pickHunt.Value {
             art.Write("Rarities it may shoot", 220, 102, 300, 24, 14, c.text, true)
             art.Write("Shoot right away if it is", 220, 291, 200, 24, 14, c.text, true)
+        } else if pickLeader.Value {
+            art.Write("What it does", 220, 102, 300, 24, 14, c.text, true), art.Write("Before you start", 220, 291, 200, 24, 14, c.text, true)
+            Steps(["Walks to the line and lets go of the keys once you are in.", "Clicks nonstop until it hits something. No zooming, no aiming.", "Skips the catch and goes again. It shoots any animal."])
+            art.Write("Use the Bandit Six gun.", 220, 313, 200, 20, 12, c.text), art.Write("Be in one of the 2 middle bases.", 220, 331, 200, 20, 12, c.text), art.Write("Make room too, it catches a lot.", 220, 349, 200, 20, 12, c.dim)
         } else {
             art.Write("What it does", 220, 102, 300, 24, 14, c.text, true), art.Write("Your index", 220, 291, 200, 24, 14, c.text, true)
             Steps(["Finds the first zone in your index that is not finished.", "Zooms to that zone and only shoots what you still miss.", "Claims the reward, then goes on with the next zone."])
@@ -827,7 +894,7 @@ DrawBackdrop() {
     } else {
         art.Box(206, 92, 558, 282, 10, c.card), top := 104
         art.Write("How to use it", 220, top, 300, 24, 14, c.text, true)
-        for i, line in ["Press Start or F7.", "It resets your character and walks into your shooting range.", "It clicks every purple x2 bubble. The game shoots for you."] {
+        for i, line in pickEvent.Value ? ["Shoot the rift, melt the gate and walk into the Goblin Mine.", "Stand in the mine with your flamethrower out. Press Start or F7.", "It melts gold until the tank is full and uses the press for coins.", "It goes on until the mine closes, and then it stops by itself.", "It never buys anything."] : ["Press Start or F7.", "It resets your character and walks into your shooting range.", "It clicks every purple x2 bubble. The game shoots for you."] {
             art.Dot(232, top + 50 + (i - 1) * 40, 12, c.field), art.Write(i, 220, top + 38 + (i - 1) * 40, 24, 24, 12, c.text, true, 1)
             art.Write(line, 256, top + 38 + (i - 1) * 40, 490, 24, 14, c.text)
         }
@@ -873,8 +940,8 @@ ShowPage(name) {
 
 ; Shows what belongs to this page. The hunting settings are only there when hunting is picked
 ShowHuntParts() {
-    hunting := page = "macro" and !pickRange.Value
-    shows(part) => part.page = "all" or (part.page = "update" and bannerTop) or part.page = page or (hunting and (part.page = "hunt" or part.page = (pickIndex.Value ? "index" : pickMystery.Value ? "mystery" : "rarity") or (pickMystery.Value and part.page = (styleFill.val ? "fill" : "farm"))))
+    hunting := page = "macro" and HuntsAnimals()
+    shows(part) => part.page = "all" or (part.page = "update" and bannerTop) or part.page = page or (hunting and (part.page = "hunt" or part.page = (pickIndex.Value ? "index" : pickMystery.Value ? "mystery" : pickLeader.Value ? "leader" : "rarity") or (pickMystery.Value and part.page = (styleFill.val ? "fill" : "farm"))))
     DrawBackdrop()
     for part in parts
         if !shows(part)
@@ -896,13 +963,14 @@ ShowHuntParts() {
 }
 
 PickMacro(choice) {
-    pickRange.Value := choice = pickRange, pickHunt.Value := choice = pickHunt, pickIndex.Value := choice = pickIndex, pickMystery.Value := choice = pickMystery
+    pickRange.Value := choice = pickRange, pickHunt.Value := choice = pickHunt, pickIndex.Value := choice = pickIndex, pickMystery.Value := choice = pickMystery, pickLeader.Value := choice = pickLeader, pickEvent.Value := choice = pickEvent
     ShowHuntParts()
     SaveChoices()
 }
 
 ; The name of the picked macro in the settings
-ModeName() => pickRange.Value ? "Range" : pickIndex.Value ? "Index" : pickMystery.Value ? "Mystery" : "Hunt"
+HuntsAnimals() => !pickRange.Value and !pickEvent.Value
+ModeName() => pickRange.Value ? "Range" : pickEvent.Value ? "Event" : pickIndex.Value ? "Index" : pickMystery.Value ? "Mystery" : pickLeader.Value ? "Leader" : "Hunt"
 
 ; Mystery hunt: farm one area, or go through the mystery index
 PickStyle(part, *) {
@@ -2173,6 +2241,7 @@ SpawnFromRange(id) {
             hunts += 1, caught := "", rareShot := AnnouncedShot(rank)
             Say("Shot the " RankNames[rank])
             FinishCatch(id)
+            RoundDone()
             TellCatch()
             break
         }
@@ -2485,7 +2554,7 @@ class HuntLost extends HuntStop {
 }
 
 Hunt() {
-    id := runId, message := "", again := { fails: 0, rejoins: 0, kicks: 0 }, before := hunts + clicks
+    id := runId, message := "", again := { fails: 0, rejoins: 0, kicks: 0 }, before := hunts + clicks + pressed
     loop {
         problem := 0
         try {
@@ -2493,6 +2562,8 @@ Hunt() {
                 throw HuntStop("Could not get in the game")
             if pickRange.Value
                 RangeRounds(id)
+            else if pickEvent.Value
+                MineRounds(id)
             else
                 HuntRounds(id)
         } catch HuntStop as e
@@ -2511,8 +2582,8 @@ Hunt() {
         if problem is HuntEnd or !recoverBox.Value or state != "running" or runId != id
             break
         ; every shot or click shows that it works again
-        if hunts + clicks > before
-            before := hunts + clicks, again.fails := 0, again.rejoins := 0
+        if hunts + clicks + pressed > before
+            before := hunts + clicks + pressed, again.fails := 0, again.rejoins := 0
         try
             Recover(id, problem, again)
         catch HuntStop as e {
@@ -2536,12 +2607,13 @@ HuntRounds(id) {
     global hunts, viewX, viewY, rareShot, respawned, sinceEquip, equipFails, sinceSell, sellFails, indexCheck, indexShots, caught
     landed := false    ; straight from a catch, so it is known which way the line is
     atHome := false    ; and it was home when it last looked
+    inside := false    ; the leaderboard is in again already
     respawned := false
     loop {
         ; before anything else is shot or done
         if luckyUsed
             LuckyBack(id, landed), landed := false, atHome := false
-        if atHome or !InScope(id) {
+        if atHome or !inside and !InScope(id) {
             if !atHome and ScreenKind(Look(id)) = "movie" {
                 ; a catch is still going
                 caught := ""
@@ -2590,8 +2662,36 @@ HuntRounds(id) {
             if landed
                 Send "{" WalkKey " up}"
             landed := false
-            WaitForScope(id, true)
+            if !pickLeader.Value
+                WaitForScope(id, true)
             viewX := 0, viewY := 0
+        }
+        if pickLeader.Value {
+            inside := false
+            if !(hit := SpamShoot(id)) {
+                respawned := false
+                continue
+            }
+            hunts += 1, caught := "", rareShot := 0, sinceEquip += 1, sinceSell += 1, respawned := false
+            if hit = "home"
+                atHome := true
+            ; the long scene with the luck bonus can not be skipped, only a reset ends it
+            else if respawned := RespawnNow(id)
+                Send "{" WalkKey " down}"
+            Say("Hit. Total shots: " hunts)
+            if hit != "home" {
+                if respawned {
+                    ; it comes back right at the line, so with the key down it can be in again before home was seen
+                    inside := BackFromReset(id, &respawned)
+                    atHome := !inside
+                    if inside
+                        Send "{" WalkKey " up}"
+                } else
+                    atHome := FinishCatch(id)
+            }
+            RoundDone()
+            landed := true
+            continue
         }
         respawned := false
         ; if you start it inside the scope the index is not known yet, so the first shot is a normal one
@@ -2626,6 +2726,7 @@ HuntRounds(id) {
             Say("Shot " (RankNames[rank] ~= "^[AEIU]" ? "an " : "a ") RankNames[rank] ". Total shots: " hunts (seen.Length ? "`nSaw: " ListText(seen) : ""))
             indexShots += 1
             atHome := FinishCatch(id)
+            RoundDone()
             ; when the scope opens again it points straight ahead
             viewX := 0, viewY := 0
             ; it can come back right at the line, and then the hunt opens before home was seen. In the scope this
@@ -2758,6 +2859,9 @@ Recover(id, problem, again) {
         text := "Still stuck: " text
     } else
         text := why = "closed" ? "Roblox closed" : why = "left" ? "Roblox left the game" : "Roblox disconnected" (code ? " (error " code ")" : "")
+    ; joining again would bring you home, and not back into the mine
+    if pickEvent.Value
+        throw HuntEnd("Stopped: " text ". Go back into the mine and press Start")
     ; rejoining would only throw out your other device
     if code = 273 or code = 264
         throw HuntEnd("Stopped: your account joined from another device")
@@ -3327,6 +3431,20 @@ EmptyHands(id) {
     }
 }
 
+; How much of the middle of the picture is grass
+GrassShare(shot) {
+    n := 0, y := 250
+    while y <= 1200 {
+        x := 300
+        while x <= 2260 {
+            c := At(shot, x, y), g := (c >> 8) & 255
+            n += g > 110 and g > ((c >> 16) & 255) + 25 and g > (c & 255) + 60, x += 40
+        }
+        y += 40
+    }
+    return n / 1200
+}
+
 ; Looks straight down, so the orange line can be seen whichever way the camera was
 ; turned. Returns the line, 0 if it cannot find it, or "gone" if you are not at home any more
 LookDown(id) {
@@ -3337,13 +3455,30 @@ LookDown(id) {
     DllCall("SetCursorPos", "int", Round(shot.x + shot.w * 0.3), "int", Round(shot.y + shot.h * 0.7))
     TurnCamera(0, 900, id)
     Pause2(120, id)
-    loop 4 {
+    closer := false
+    loop {
         shot := Look(id)
         if ScreenKind(shot) != "home"
             return "gone"
-        if line := FindLine(shot)
+        line := FindLine(shot), sky := SkyShare(shot)
+        ; water around the grass: the camera is so far away that the line is too small to see, so go closer
+        far := sky > 0.06 and GrassShare(shot) > 0.4
+        if line and !(closer and far and line.to - line.from < 40)
             return line
-        if A_Index = 2 and SkyShare(shot) > 0.15
+        if A_Index > (closer or far ? 12 : 4)
+            break
+        if closer or far {
+            if !closer
+                LogRun("The camera is too far away, going closer")
+            closer := true
+            loop far ? 2 : 1 {
+                Click "WheelUp"
+                Pause2(40, id)
+            }
+            Pause2(120, id)
+            continue
+        }
+        if A_Index = 2 and sky > 0.15
             TurnCamera(0, -1800, id)
         loop 4 {
             Click "WheelDown"
@@ -3959,6 +4094,155 @@ FindSign(shot, everywhere) {
         }
     }
     return 0
+}
+
+; Leaderboard: no zooming and no aiming, only clicking until something is hit. Right after the line the game shows the gun
+; for a moment, and it clicks then too. Gives "home" after a hit, when it is back at the base, "luck" when the long scene with the
+; luck bonus starts, and false when it never got in
+SpamShoot(id) {
+    static lastHit := 0
+    start := A_TickCount, intro := 0, ready := 0, view := 0, sure := false, skipping := false, scene := 0, clicked := 0, way := 1, turned := 0
+    ; held = the key that is down for the zoom, ends = how often the zoom bar was seen full, moved = when a key last changed
+    held := "", ends := 0, moved := 0
+    shot := Look(id)
+    ; up in the sky, away from every button
+    DllCall("SetCursorPos", "int", Round(shot.x + 860 * shot.w / 2560), "int", Round(shot.y + 150 * shot.h / 1369))
+    DllCall("mouse_event", "uint", 1, "int", 1, "int", 0, "uint", 0, "uptr", 0)
+    DllCall("mouse_event", "uint", 1, "int", -1, "int", 0, "uint", 0, "uptr", 0)
+    try {
+        loop {
+            kind := ScreenKind(shot), now := A_TickCount
+            if kind = "home" and PawButton(shot) {
+                ; the buttons are only there at the base. Never a click then
+                if skipping or intro and now - intro > 3500 {
+                    LogRun("Hit" (lastHit ? ", " Round((now - lastHit) / 1000, 1) " s after the last one" : "") ", " clicked " clicks"), lastHit := now
+                    return "home"
+                }
+                if now - start > 3000
+                    return false
+                intro := ready := scene := 0, sure := false
+                Pause2(20, id), shot := Look(id)
+                continue
+            }
+            ; first the game shows you with the gun. After that you can shoot
+            if kind = "movie" and !intro
+                intro := now
+            if kind != "home"
+                view := 0
+            if kind = "scope" or (kind = "home" and intro and now - intro > 1200) {
+                ready := ready ? ready : now, view := view ? view : now, scene := 0
+                ; a quick catch also fills the whole screen for a moment, so after the black picture only the real view counts
+                ; the gun animation can look like it for one moment too
+                if (skipping or !sure) and (kind = "scope" or now - view > 900 or GunView(shot))
+                    skipping := false, sure := true
+            } else if ready and kind = "dark"
+                skipping := true, scene := 0
+            else if kind = "movie" and (ready and !skipping and (LuckFlash(shot) or sure and (scene += 1) >= 3) or intro and now - intro > 2500 and LuckShows(shot)) {
+                LogRun("Hit" (lastHit ? ", " Round((now - lastHit) / 1000, 1) " s after the last one" : "") ", " clicked " clicks. It comes with the long scene"), lastHit := now
+                return "luck"
+            }
+            if !ready and now - start > 15000
+                throw HuntStop("The scope did not open (I see: " kind ")")
+            ; the game zooms in by itself. Nothing hit all the way to the far end: S back to the front, and out again from there
+            if ready and !skipping and (kind = "scope" or kind = "home") {
+                ends := AtMaxRange(shot) ? ends + 1 : 0
+                if held != "s" and (ends >= 2 or now - Max(ready, moved) > 6000) {
+                    Hold("s"), moved := now
+                    LogRun("Nothing hit up to the far end. Holding S to go back")
+                } else if held = "s" and (AtMinRange(shot) or now - moved > 6000)
+                    Hold(""), moved := now
+                else if !held and moved and now - moved > 2500 {
+                    Hold("w"), moved := now
+                    LogRun("Nothing hit at the front. Holding W to go out again")
+                }
+            } else if held
+                Hold(""), moved := 0, ends := 0
+            if ready and now - ready > 60000
+                throw HuntStop(skipping ? "The catch did not finish" : "Nothing hit in 60 seconds")
+            Check(id)
+            Click "Down"
+            Sleep 20
+            Click "Up"
+            clicked += 1
+            ; nothing walks through the middle: slowly from side to side
+            if kind = "scope" and now - ready > 900 or moved and kind = "home" and !skipping {
+                MoveMouseBy(way * 10, 0, id)
+                if Abs(turned += way * 10) >= 80
+                    way := -way
+            }
+            Pause2(20, id), shot := Look(id)
+        }
+    } finally
+        Hold("")
+
+    Hold(key) {
+        if held
+            Send "{" held " up}"
+        if held := key
+            Send "{" key " down}"
+    }
+}
+
+; The zoom bar has no red above its marker at the very front
+AtMinRange(shot) {
+    y := 560
+    while y <= 840 {
+        if RedBar(BarPixel(shot, 126, y))
+            return false
+        y += 20
+    }
+    return true
+}
+
+; The view with the gun has SHOOT AN ANIMAL! at the top, white with a black edge
+GunView(shot) {
+    white := 0, black := 0, x := 870
+    while x <= 1690 {
+        y := 150
+        while y <= 206 {
+            c := At(shot, x, y), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+            white += Min(r, g, b) > 225, black += Max(r, g, b) < 45, y += 7
+        }
+        x += 10
+    }
+    return white >= 100 and black >= 100
+}
+
+; The long scene starts with a big purple flash. The sooner the reset comes, the sooner it ends: a tenth of a second can save two
+LuckFlash(shot) {
+    n := 0
+    loop 32 {
+        x := (258 + A_Index * 42) * 4 / 3
+        loop 14 {
+            c := At(shot, x, (122 + A_Index * 48) * 1.357), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+            n += r > 90 and b > 90 and r > g + 28 and b > g + 28
+        }
+    }
+    return n >= 45
+}
+
+; After a reset out of the long scene. True when it walked in again right away, false when it stands at the base
+BackFromReset(id, &respawned) {
+    start := A_TickCount, black := 0, again := 0
+    loop {
+        shot := Look(id), kind := ScreenKind(shot), now := A_TickCount
+        if kind = "home" and PawButton(shot)
+            return false
+        if kind = "dark"
+            black := black ? black : now, again := 0
+        else if black and now - black > 350 and (kind = "movie" or kind = "scope") {
+            if (again += 1) >= 2
+                return true
+        } else if kind = "movie" {
+            black := 0
+            ; then the game puts you where a catch always does
+            if respawned and LuckShows(shot)
+                respawned := false
+        }
+        if now - start > 20000
+            return false
+        Pause2(20, id)
+    }
 }
 
 ; After a hit the scope closes at once. If it is still open, the shot missed
@@ -5358,23 +5642,22 @@ Bright(c) {
     return Min(255, r) << 16 | Min(255, g) << 8 | Min(255, b)
 }
 
+; A catch is completely over, with its scene, or a full tank is pressed: that was one round
+RoundDone() {
+    now := A_TickCount
+    laps.took := now - laps.from, laps.from := now, laps.sum += laps.took, laps.count := hunts + pressed
+}
+
 ; What the macro knows right now: lines of "color|text". A line that starts with # is written big
 EspPanelText() {
     static places := Map("scope", "in the scope", "home", "home", "movie", "a movie", "dark", "a dark screen")
-    static run := 0, done := 0, roundAt := 0, took := 0
-    ; a round goes from one shot to the next
-    now := hunts
-    if run != runId
-        run := runId, done := now, roundAt := startedAt, took := 0
-    else if now != done
-        took := A_TickCount - roundAt, done := now, roundAt := A_TickCount
     lines := ["16777215|" StrUpper(picks[ModeName()].label)]
-    add("Sees", pickRange.Value and A_TickCount - rangeSeen < 1500 ? "the shooting range" : places.Get(nowSees, "nothing yet"))
-    if !pickRange.Value and (at := !pickHunt.Value and indexZone ? indexZone : zone)
+    add("Sees", pickRange.Value and A_TickCount - rangeSeen < 1500 ? "the shooting range" : pickEvent.Value ? "the Goblin Mine" : places.Get(nowSees, "nothing yet"))
+    if HuntsAnimals() and (at := !pickHunt.Value and indexZone ? indexZone : zone)
         add(pickHunt.Value ? "Your zone" : "Hunting in", Zones[at].name)
-    if !pickRange.Value and !(nowSees = "scope" and A_TickCount - zoomSeen.at < 4000)
+    if HuntsAnimals() and !(nowSees = "scope" and A_TickCount - zoomSeen.at < 4000)
         add("Zoom", "-")
-    else if !pickRange.Value
+    else if HuntsAnimals()
         add("Zoom", zoomSeen.zoom < 0 ? "cannot read it" : Round(zoomSeen.zoom * 100) "%", zoomSeen.zoom < 0 ? 0xFF6B6B : 0xFFFFFF)
     keys := ""
     for key in ["w", "a", "s", "d", "Space"]
@@ -5383,6 +5666,8 @@ EspPanelText() {
     add("Keys", keys = "" ? "-" : keys)
     if pickRange.Value
         add("x2 clicked", clicks)
+    if pickEvent.Value
+        add("Tanks pressed", pressed)
     ; the animals of this scan, the rarest first, the same ones together
     if nowSees = "scope" and seen.Length {
         shown := 0, lines.Push("11184810|Found in this scan:")
@@ -5401,10 +5686,12 @@ EspPanelText() {
     ; the stopwatch is last, so that it stays in its place when the list above it grows. Green while this
     ; round is faster than the one before
     if !pickRange.Value {
-        passed := A_TickCount - roundAt
+        passed := A_TickCount - laps.from, took := laps.took, average := laps.count ? laps.sum / laps.count : 0
         lines.Push("11184810|This round")
         lines.Push("#" (!took ? 0xFFFFFF : passed <= took ? 0x5BEA6B : 0xFFA94D) "|" Clock(passed))
         add("Last round", took ? Clock(took) : "none yet")
+        add("Average round", average ? Clock(Round(average)) : "none yet")
+        add(pickEvent.Value ? "Tanks per hour" : "Catches per hour", average ? Round(3600000 / average, average > 360000 ? 1 : 0) : "none yet")
     }
     text := ""
     for line in lines
@@ -8485,6 +8772,3582 @@ LookForIndex(id, turn, top := "", still := false, wide := 0) {
     return AimThing(id, rank, label, seenAt, atX, atY) ? rank : 0
 }
 
+; ---------- EVENT: THE GOBLIN MINE ----------
+; You start it inside the mine. It melts gold until the tank is full, presses it into coins and does that again
+; It never buys anything. The only things it clicks are what it melts and the X of a shop window, and it only presses E at
+; the press
+
+MineRounds(id) {
+    global phase, pressed, mineSeen := A_TickCount, mineYaw := 0, mineSpeed := 0.32, mineEmpty
+    failed := 0, mineEmpty := 0.5
+    ; the first click has to land on Roblox: the mouse can still be on Start, or on another screen
+    shot := Look(id), DllCall("SetCursorPos", "int", Round(shot.x + shot.w * 0.5), "int", Round(shot.y + shot.h * 0.35))
+    if !InMine(id)
+        throw HuntEnd("Stand inside the Goblin Mine first, then press Start")
+    ; so that A_TimeIdleMouse only counts your own mouse, and not what the macro does with it
+    InstallMouseHook true
+    MineStuck(0, true), MineZoom(id), MineMeasure(id), known := false, lost := 0, early := true
+    loop {
+        Say(phase := "Melting gold for tank " pressed + 1)
+        ; by the map when it sees where it is, and otherwise by the gold it sees. After a while it looks for its place again
+        if lost < 4 and MineWhere(id, known) {
+            if !(known := MineByMap(id, early)) {
+                lost += 1
+                continue
+            }
+            lost := 0, early := true, there := MineToPress(id), known := there != false
+            ; it left a bit too early
+            if there = "more" {
+                early := false
+                continue
+            }
+        } else {
+            known := false
+            if MineFill(id, lost < 4 ? 30000 : 0) = "again"
+                continue
+        }
+        done := MinePress(id)
+        if done = "more"
+            continue
+        if done {
+            pressed += 1, RoundDone(), failed := 0
+            Say((mineEmpty = 0.5 ? "Pressed a full tank into coins. Tanks: " : "Pressed the rest before the mine closes. Tanks: ") pressed)
+        } else if (failed += 1) >= 3
+            throw HuntStop("Could not get to the press")
+    }
+}
+
+; Always the same distance of the camera: all the way out, where the walls hide a lot, and then a bit closer
+MineZoom(id) {
+    loop 30 {
+        Click "WheelDown"
+        Pause2(20, id)
+    }
+    Pause2(250, id)
+    loop 4 {
+        Click "WheelUp"
+        Pause2(50, id)
+    }
+    Pause2(300, id)
+}
+
+; How far does the camera turn for every step of the mouse? That is different with other mouse settings. Once all the way
+; around, until the first picture is there again
+MineMeasure(id) {
+    global MineTurn, rightHeld, mineTurnKnown
+    if mineTurnKnown
+        return
+    MineLevel(id), MinePointer(), Pause2(150, id)
+    first := MineView(MineLook(id)), list := [], most := 0
+    rightHeld := true
+    Click "Right Down"
+    try {
+        Pause2(60, id)
+        ; 20 steps at a time. 240 times is once around with a very slow mouse
+        while list.Length < 240 {
+            DllCall("mouse_event", "uint", 1, "int", 20, "int", 0, "uint", 0, "uptr", 0)
+            Pause2(34, id)
+            now := MineView(MineLook(id)), d := 0
+            for i, c in now
+                o := first[i], d += Min(120, Abs((c >> 16 & 255) - (o >> 16 & 255)) + Abs((c >> 8 & 255) - (o >> 8 & 255)) + Abs((c & 255) - (o & 255)))
+            list.Push(d / now.Length), most := Max(most, list[list.Length]), n := list.Length
+            if at := MineCircle(list, most) {
+                MineTurn := 360 / (at * 20), mineTurnKnown := true
+                break
+            }
+        }
+    } finally {
+        Click "Right Up"
+        rightHeld := false
+    }
+    LogRun(mineTurnKnown ? "The camera turns " Round(MineTurn, 3) " degrees for every step of the mouse" : "Could not measure how far the camera turns, so using " MineTurn)
+}
+
+; After how many steps the first picture came back. 0 = not yet. One picture alone can fool it: fire, smoke or a wall behind the
+; camera change it. But after once around, everything comes by again in the same order
+MineCircle(list, most) {
+    n := list.Length, back := Max(8, Min(30, n // 3)), at := n - back - 2
+    if at < 12
+        return 0
+    ; how much it differs that many steps later
+    least := Off(at)
+    if least > Off(at - 1) or least > Off(at + 1)
+        return 0
+    middle := 0, spread := 0
+    for v in list
+        middle += v / n
+    for v in list
+        spread += Abs(v - middle) / n
+    ; and that picture itself has to be one of the closest
+    closer := 0
+    loop at - 6
+        closer += A_Index > 5 and list[A_Index] < Min(list[at], list[at + 1], list[at - 1])
+    if spread < 4 or least > spread * 0.4 or closer > at * 0.08
+        return 0
+    before := Off(at - 1), after := Off(at + 1)
+    return at + (before - after) / (2 * Max(0.01, Max(before, after) - least))
+
+    Off(p) {
+        sum := 0
+        loop back
+            sum += Abs(list[A_Index] - list[A_Index + p]) / back
+        return sum
+    }
+}
+
+; Some spots of the upper part of the picture, to compare it with another one
+MineView(shot) {
+    list := []
+    loop 50 {
+        x := 160 + A_Index * 31
+        loop 11
+            list.Push(MinePixel(shot, x, 60 + A_Index * 26))
+    }
+    return list
+}
+
+; The tank at the right side of the window is only there in the mine
+InMine(id) {
+    loop 12 {
+        if MineTank(Look(id)) >= 0
+            return true
+        Pause2(250, id)
+    }
+    return false
+}
+
+; Pieces of one color. test gets red, green and blue. Each piece has its middle, its sides and how many spots it has
+MinePieces(shot, test, x0, y0, x1, y1, step := 8, cell := 24, least := 2, check := 0) {
+    k := shot.h / 1009, cells := Map(), y := y0
+    while y < y1 {
+        row := shot.bits + Integer(y * k) * shot.w * 4, x := x0
+        while x < x1 {
+            px := Integer(shot.w / 2 + (x - 960) * k)
+            if px >= 0 and px < shot.w {
+                c := NumGet(row + px * 4, "uint")
+                if test((c >> 16) & 255, (c >> 8) & 255, c & 255) {
+                    key := (y // cell) * 200 + x // cell
+                    if cells.Has(key)
+                        v := cells[key], v[1] += 1, v[2] += x, v[3] += y
+                    else
+                        cells[key] := [1, x, y]
+                }
+            }
+            x += step
+        }
+        y += step
+    }
+    if check
+        for key in [cells*]
+            if !check(shot, Mod(key, 200) * cell, key // 200 * cell, cell)
+                cells.Delete(key)
+    list := []
+    for key in [cells*] {
+        if !cells.Has(key)
+            continue
+        todo := [key], n := 0, sx := 0, sy := 0, l := 999, r := 0, t := 999, d := 0
+        while todo.Length {
+            q := todo.Pop()
+            if !cells.Has(q)
+                continue
+            v := cells.Delete(q), n += v[1], sx += v[2], sy += v[3]
+            cx := Mod(q, 200), cy := q // 200, l := Min(l, cx), r := Max(r, cx), t := Min(t, cy), d := Max(d, cy)
+            for go in [-201, -200, -199, -1, 1, 199, 200, 201]
+                todo.Push(q + go)
+        }
+        if n >= least
+            list.Push({ x: sx / n, y: sy / n, l: l * cell, t: t * cell, w: (r - l + 1) * cell, h: (d - t + 1) * cell, n: n })
+    }
+    return list
+}
+
+; Is it really gold in this bit of the picture? Bright gold is, but the orange of gold in the shade can be a crate or a rail
+; too. Only gold has blue crystal right next to it
+MineGoldCell(shot, x0, y0, cell) {
+    k := shot.h / 1009, lit := 0, blue := 0, y := y0 - 6
+    while y <= y0 + cell + 6 {
+        row := shot.bits + Integer(y * k) * shot.w * 4, x := x0 - 6
+        while x <= x0 + cell + 6 {
+            px := Integer(shot.w / 2 + (x - 960) * k)
+            if px >= 0 and px < shot.w {
+                c := NumGet(row + px * 4, "uint"), cr := (c >> 16) & 255, cg := (c >> 8) & 255, cb := c & 255
+                if cb > 110 and cb > cr * 1.2 and cg < cb * 0.82 and cr > 35 {
+                    if (blue += 1) > 1
+                        return true
+                } else if IsLitGold(cr, cg, cb) and (lit += 1) > 5
+                    return true
+            }
+            x += 5
+        }
+        y += 5
+    }
+    return false
+}
+
+; Gold in the shade is much darker. Wood has less green in it, lit stone more blue
+; Also the darker orange of gold in the shade
+IsMineGold(r, g, b) => IsLitGold(r, g, b) or (r > 118 and b < r * 0.5 and g > r * 0.5 and g < r * 0.82)
+
+IsLitGold(r, g, b) => (r > 172 or (r > 128 and b < r * 0.31 and g < r * 0.74)) and b < r * 0.42 and g > r * 0.56 and g < r * 0.89 and g > b * 1.7
+
+IsArrow(r, g, b) => r > 105 and r < 195 and b < 40 and g > r * 0.77 and g < r * 1.04
+
+IsPressRed(r, g, b) => r > 125 and g < 55 and b < 50
+
+MinePixel(shot, x, y) {
+    k := shot.h / 1009
+    return Pixel(shot.bits, shot.w, shot.h, shot.w / 2 + (x - 960) * k, y * k)
+}
+
+; The same, but for what stays at the right side of the window
+MineSide(shot, x, y) {
+    k := shot.h / 1009
+    return Pixel(shot.bits, shot.w, shot.h, shot.w - (1920 - x) * k, y * k)
+}
+
+; How full the tank is: 0 to 1, or -1 when it is not there. It is only there inside the mine
+MineTank(shot) {
+    ; the white of a movie looks like a full tank, but there is no Shop button then
+    if !MineBasket(shot)
+        return -1
+    full := 0, empty := 0, y := 312
+    loop 68 {
+        c := MineSide(shot, 1847, y), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+        if r > 190 and g > 130 and r >= g and g >= b
+            full += 1
+        else if r > 50 and r < 125 and g > r * 0.42 and g < r * 0.75 and b < g
+            empty += 1
+        y += 5
+    }
+    return full + empty >= 58 ? full / (full + empty) : -1
+}
+
+; The green basket of the Goblin Shop at the left. It is at the camp and in the mine, but not while the gun is out
+MineBasket(shot) {
+    n := 0
+    loop 7 {
+        y := 660 + A_Index * 6
+        loop 7 {
+            c := At(shot, SideX(shot, 42 + A_Index * 6), SideY(shot, y - 60)), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+            n += g > 185 and r < 205 and b < g - 60
+        }
+    }
+    return n >= 14
+}
+
+; Lets go of everything, except the keys that are given
+MineKeys(keep*) {
+    MineSteps(keep*)
+    MineFlame(false)
+}
+
+; Only the walking, the flame stays as it is
+MineSteps(keep*) {
+    for key in ["w", "a", "s", "d", "Space"] {
+        stay := false
+        for other in keep
+            stay := stay or other = key
+        if stay
+            MineHold(key)
+        else if GetKeyState(key) and !GetKeyState(key, "P")
+            Send "{" key " up}"
+    }
+}
+
+MineHold(key) {
+    if !GetKeyState(key)
+        Send "{" key " down}"
+}
+
+; What stands in front of you: how much of the way is taken on the left, straight on and on the right (0 to 30). Wood, barrels,
+; columns and ice have other colors than the floor. Thin or dark things it does not see
+MineLanes(shot) {
+    lanes := []
+    for side in [-0.24, 0, 0.24] {
+        n := 0
+        loop 6 {
+            ahead := 0.12 + A_Index * 0.06
+            loop 5 {
+                p := MineSpot(ahead, side + (A_Index - 3) * 0.035, 0.03), c := MinePixel(shot, p.x, p.y), cr := (c >> 16) & 255, cg := (c >> 8) & 255
+                n += (cr > 42 and cr > cg * 1.13) or ((c & 255) > 190 and cg > 130)
+            }
+        }
+        lanes.Push(n)
+    }
+    return lanes
+}
+
+; Is something in your hand? Then its box at the bottom has a white frame
+MineHolds(shot) {
+    loop 800 {
+        x := 559 + A_Index, n := 0
+        for y in [942, 950, 958, 966, 974, 982] {
+            c := MinePixel(shot, x, y)
+            if (c & 255) < 215 or ((c >> 8) & 255) < 215 or ((c >> 16) & 255) < 215
+                break
+            n += 1
+        }
+        if n = 6
+            return true
+    }
+    return false
+}
+
+; Without the flamethrower in your hand nothing melts. It is the first one at the bottom
+MineEquip(shot, id) {
+    static at := 0, empty := 0, times := 0, rest := 0
+    if A_TickCount - at < 600 or A_TickCount < rest
+        return
+    at := A_TickCount
+    if MineHolds(shot)
+        return (empty := times := 0)
+    if (empty += 1) < 2
+        return
+    empty := 0
+    if (times += 1) > 3 {
+        times := 0, rest := A_TickCount + 30000
+        return
+    }
+    LogRun("The flamethrower is not in your hand. Pressing 1")
+    MineTap("1", id), Pause2(300, id)
+}
+
+MineTap(key, id, ms := 60) {
+    Check(id)
+    Send "{" key " down}"
+    try
+        Sleep ms
+    finally
+        Send "{" key " up}"
+}
+
+; Holds the left button, or lets go of it. The flame goes to where the pointer is, so x and y say where that has to be
+MineFlame(on, shot := 0, x := 960, y := 400) {
+    global mineLit, mineAimX, mineAimY
+    static held := false
+    if on or held
+        mineLit := A_TickCount
+    if !on {
+        if held
+            Click "Up"
+        held := false
+        return
+    }
+    ; not over the buttons at the sides
+    k := shot.h / 1009, x := Max(260, Min(1660, x)), y := Max(130, Min(880, y)), mineAimX := x, mineAimY := y
+    DllCall("SetCursorPos", "int", Round(shot.x + shot.w / 2 + (x - 960) * k), "int", Round(shot.y + y * k))
+    DllCall("mouse_event", "uint", 1, "int", 1, "int", 0, "uint", 0, "uptr", 0)
+    DllCall("mouse_event", "uint", 1, "int", -1, "int", 0, "uint", 0, "uptr", 0)
+    if !held and WinActive(Roblox) and MineTank(shot) >= 0 {
+        Click "Down"
+        held := true
+    }
+}
+
+; How far the mouse has to move to get something at this place in the middle
+MineFar(x) => ATan((x - 960) / 720) * 57.2958 / MineTurn
+
+; Remembers where it was in the mine, a few seconds back
+MineInside() {
+    global mineIn
+    MineWalked()
+    if !mineIn.Length or A_TickCount - mineIn[mineIn.Length].at > 1000
+        mineIn.Push({ x: mineX, y: mineY, at: A_TickCount })
+    if mineIn.Length > 4
+        mineIn.RemoveAt(1)
+}
+
+; It walked out through the entrance: back to where it was before that
+MineReturn(id) {
+    global mineBack := true, mineOut
+    LogRun("That was the way out. Going back into the mine")
+    home := mineIn[1], q := MineTo(home), mineOut := mineYaw + q.turn + 180, from := A_TickCount, side := "d"
+    MineTurnBy(q.turn, id), MineKeys("w"), MineStuck(0, true)
+    try {
+        while A_TickCount - from < 8000 {
+            Pause2(60, id)
+            shot := Look(id)
+            if MineHome(shot)
+                throw HuntEnd("Stopped: you are not in the mine any more. " Tally())
+            if MineTank(shot) >= 0 {
+                ; and a bit further, away from the entrance
+                MineGo(id, 1500, "w")
+                return
+            }
+            if MineStuck(shot) {
+                side := side = "d" ? "a" : "d", till := A_TickCount + 700
+                MineKeys("w", side), MineTap("Space", id, 90)
+                while A_TickCount < till
+                    Pause2(50, id)
+                MineKeys("w"), MineStuck(0, true)
+            }
+        }
+    } finally
+        MineKeys(), mineBack := false
+}
+
+; Looks at the game, and ends the macro when you are not in the mine any more
+; How dark it is around you, in the last seconds. 100: all black. Between the high steps and the wall it is
+MineDark(shot := 0, ms := 4000) {
+    static list := []
+    if !shot {
+        sum := 0, count := 0, first := A_TickCount
+        for p in list
+            if A_TickCount - p.at < ms
+                sum += p.dark, count += 1, first := Min(first, p.at)
+        ; it has to have looked for nearly all of that time
+        return count > 2 and A_TickCount - first > ms * 0.8 ? sum / count : -1
+    }
+    if list.Length and A_TickCount - list[list.Length].at < 400
+        return
+    dark := 0, count := 0
+    loop 22 {
+        x := 960 + (A_Index - 11.5) * 60
+        loop 12 {
+            y := 504 + (A_Index - 6.5) * 60
+            if Abs(x - 960) < 130 and Abs(y - 504) < 130
+                continue
+            c := MinePixel(shot, x, y), count += 1, dark += Max((c >> 16) & 255, (c >> 8) & 255, c & 255) < 60
+        }
+    }
+    list.Push({ at: A_TickCount, dark: 100 * dark / count })
+    if list.Length > 14
+        list.RemoveAt(1)
+}
+
+MineLook(id) {
+    global mineSeen
+    shot := Look(id), MineDark(shot)
+    if MineShop(shot) {
+        ; the flame can still be on: let go of the button where there is nothing to click
+        DllCall("SetCursorPos", "int", Round(shot.x + shot.w * 0.5), "int", Round(shot.y + shot.h * 0.05)), Pause2(30, id)
+        MineKeys()
+        LogRun("A shop window is open. Closing it")
+        ClickAt(shot, 1280 + 512 * 1.357 * shot.h / 1009 * 1920 / shot.w, 148 * 1.357)
+        Pause2(700, id)
+        shot := Look(id)
+    }
+    ; when the mine closes it sends you back to the main game. It has to stop before it does anything there
+    if (redAt := MineLastMinute(shot)) and A_TickCount - redAt > 57500
+        throw HuntEnd("The mine closed. " Tally())
+    if MineTank(shot) >= 0
+        mineSeen := A_TickCount, MineCount(shot), MineInside()
+    else if MineHome(shot) or (redAt and A_TickCount - redAt > 50000 and A_TickCount - mineSeen > 900)
+        throw HuntEnd(redAt ? "The mine closed. " Tally() : "Stopped: you are not in the mine any more. " Tally())
+    else if A_TickCount - mineSeen > 900 and mineIn.Length and !mineBack and MineBasket(shot)
+        MineReturn(id)
+    else if A_TickCount - mineSeen > 10000
+        throw HuntEnd("Stopped: the mine closed, or you left it. Go back in and press Start")
+    return shot
+}
+
+; Does the number above the tank change? Only when gold comes in, so this shows right away if the flame does anything
+MineCount(shot) {
+    global mineGainAt
+    static old := []
+    now := [], changed := 0, y := 249
+    loop 14 {
+        x := 1797
+        loop 54 {
+            c := MineSide(shot, x, y), now.Push((c & 255) > 205 and ((c >> 8) & 255) > 205 and ((c >> 16) & 255) > 205)
+            if old.Length >= now.Length
+                changed += now[now.Length] != old[now.Length]
+            x += 2
+        }
+        y += 2
+    }
+    old := now
+    if changed > 12
+        mineGainAt := A_TickCount
+}
+
+; The window of the Goblin Shop: a green bar over its whole width at the top, with a red X at its right end
+MineShop(shot) {
+    ; below the chain that hangs over the upper part of the bar
+    green := 0
+    for y in [165, 178]
+        loop 9 {
+            c := MinePixel(shot, 760 + A_Index * 65, y), r := (c >> 16) & 255, g := (c >> 8) & 255, b := c & 255
+            green += g > 140 and g > r + 25 and g > b + 60
+        }
+    if green < 15
+        return false
+    ; the X is orange at the top and red at the bottom
+    red := 0
+    loop 8
+        for y in [160, 165, 170] {
+            c := MinePixel(shot, 1446 + A_Index * 5, y)
+            red += ((c >> 16) & 255) > 200 and ((c >> 8) & 255) < 130 and (c & 255) < 90
+        }
+    return red >= 12
+}
+
+; Jumping against a wall moves the picture up and down, so it looks like walking. But then the same picture comes back again
+; and again, and while walking it never does
+MineHops(shot, reset := false) {
+    static seen := [], hits := 0
+    if reset {
+        seen := [], hits := 0
+        return false
+    }
+    now := A_TickCount, spots := []
+    loop 14 {
+        x := 260 + A_Index * 95
+        loop 11 {
+            y := 100 + A_Index * 65
+            if Abs(x - 960) < 230 and y > 200 and y < 800
+                continue
+            spots.Push(MinePixel(shot, x, y))
+        }
+    }
+    while seen.Length and now - seen[1].at > 2500
+        seen.RemoveAt(1)
+    back := false, most := spots.Length * 0.12
+    for old in seen {
+        if now - old.at < 600
+            break
+        diff := 0
+        for i, c in spots {
+            o := old.spots[i]
+            if Abs((c >> 16 & 255) - (o >> 16 & 255)) + Abs((c >> 8 & 255) - (o >> 8 & 255)) + Abs((c & 255) - (o & 255)) > 14 and (diff += 1) > most
+                break
+        }
+        if diff <= most {
+            back := true
+            break
+        }
+    }
+    hits := back ? hits + 1 : Max(0, hits - 1), seen.Push({ at: now, spots: spots })
+    return hits >= 3
+}
+
+; Did the picture stay the same while walking? Then something is in the way
+MineStill(shot, reset := false) {
+    static old := [], since := 0, at := 0
+    if reset or A_TickCount - at > 1500
+        old := [], since := A_TickCount
+    if A_TickCount - at < 200 and !reset
+        return A_TickCount - since
+    at := A_TickCount, now := [], diff := 0
+    loop 14 {
+        x := 260 + A_Index * 95
+        loop 11 {
+            y := 100 + A_Index * 65
+            if Abs(x - 960) < 230 and y > 200 and y < 800
+                continue
+            c := MinePixel(shot, x, y), now.Push(c)
+            if old.Length >= now.Length {
+                o := old[now.Length]
+                diff += Abs((c >> 16 & 255) - (o >> 16 & 255)) + Abs((c >> 8 & 255) - (o >> 8 & 255)) + Abs((c & 255) - (o & 255)) > 9
+            }
+        }
+    }
+    if !old.Length or diff >= now.Length * 0.2
+        old := now, since := A_TickCount
+    return A_TickCount - since
+}
+
+; Is it walking against something? The picture stays the same then
+MineStuck(shot, reset := false) {
+    static old := [], same := 0, at := 0
+    if reset {
+        old := [], same := 0, at := A_TickCount
+        return false
+    }
+    if A_TickCount - at < 200
+        return same >= 2
+    at := A_TickCount, now := [], diff := 0
+    loop 14 {
+        x := 260 + A_Index * 95
+        loop 11 {
+            y := 100 + A_Index * 65
+            ; not your character and the flame in the middle
+            if Abs(x - 960) < 230 and y > 200 and y < 800
+                continue
+            c := MinePixel(shot, x, y), now.Push(c)
+            if old.Length >= now.Length {
+                o := old[now.Length]
+                diff += Abs((c >> 16 & 255) - (o >> 16 & 255)) + Abs((c >> 8 & 255) - (o >> 8 & 255)) + Abs((c & 255) - (o & 255)) > 9
+            }
+        }
+    }
+    ; walking changes about everything, standing still nearly nothing
+    same := old.Length and diff < now.Length * 0.2 ? same + 1 : 0
+    old := now
+    return same >= 2
+}
+
+; Around whatever is in the way: jump, and to the side. The next time to the other side
+MineAround(id) {
+    static side := "d", times := 0, at := 0, x := 0, y := 0
+    MineWalked()
+    ; still at the same place as last time: then further around it, and in the end away from it
+    if A_TickCount - at > 9000 or (mineX - x) ** 2 + (mineY - y) ** 2 > 0.8
+        times := 0
+    times += 1, at := A_TickCount, x := mineX, y := mineY, side := side = "d" ? "a" : "d"
+    LogRun("Something is in the way. Going around it" (times > 1 ? ", try " times : ""))
+    switch times {
+        case 1: MineGo(id, 800, "w", side)
+        case 2: MineGo(id, 1000, "w", side)
+        case 3: MineGo(id, 450, "s"), MineGo(id, 1000, side), MineGo(id, 500, "w", side)
+        case 4: MineGo(id, 450, "s"), MineGo(id, 1700, side), MineGo(id, 500, "w")
+        default: MineGo(id, 700, "s"), MineTurnBy(side = "d" ? 130 : -130, id), MineGo(id, 1700, "w"), times := 0
+    }
+    MineWalked(), MineKeys("w"), at := A_TickCount
+    MineStuck(0, true)
+    return times != 1
+}
+
+; Walks and jumps for a moment. Pushing against something is no use. True when it got through
+MineGo(id, ms, keys*) {
+    light := MineDark(, 1600) > 60
+    MineWalked(), MineKeys(keys*), MineStuck(0, true), MineHops(0, true)
+    from := A_TickCount, jumped := 0, free := true
+    while A_TickCount - from < ms and free {
+        if A_TickCount - jumped > 420
+            jumped := A_TickCount, MineTap("Space", id, 90)
+        Pause2(60, id)
+        shot := MineLook(id), free := !MineStuck(shot) and !(MineHops(shot) and !light)
+        ; out of the dark: that is far enough
+        if light and (now := MineDark(, 1600)) >= 0 and now < 42
+            break
+    }
+    MineWalked()
+    return free
+}
+
+; Turns the camera until something at this place is in the middle. Not for small bits, while walking
+MineFace(x, id, least := 70) {
+    if Abs(x - 960) < least
+        return false
+    MinePointer(), TurnCamera(Round(Max(-150, Min(150, MineFar(x)))), 0, id)
+    return true
+}
+
+; All the gold it sees, with where it is on the ground. Not the press, the tank and the buttons
+; With a wall behind you the camera is close, and then your yellow shirt looks like gold. Rocks have gray crystal in between
+MineSelf(shot, g, top, low, w) {
+    if Abs(g.x - 960) > 110 or low < 520 or top > 600
+        return false
+    warm := 0, gray := 0
+    loop 12 {
+        y := top + (low - top) * (A_Index - 0.5) / 12
+        loop 12 {
+            c := MinePixel(shot, g.x + w * ((A_Index - 0.5) / 12 - 0.5), y), cr := (c >> 16) & 255, cg := (c >> 8) & 255, cb := c & 255
+            warm += cr > 95 and cr > cb * 1.35 and cr > cg * 1.05, gray += cb > cr * 0.72 and cb > 70
+        }
+    }
+    return warm > 85 and gray < 32
+}
+
+; Sees the press standing there, also before it used it: a yellow roof with something red right below. Remembers where that is
+MineSeePress(shot) {
+    static at := 0, yaw := 0, x := 0, y := 0, seenAt := 0
+    if A_TickCount - at < (mineZone ? 2500 : 700) and Abs(mineYaw - yaw) < (mineZone ? 90 : 30)
+        return
+    at := A_TickCount, yaw := mineYaw
+    ; nothing else in the mine has a yellow like its roof. It stands right below that
+    roof := 0
+    for q in MinePieces(shot, IsArrow, 130, 40, 1770, 900, 6, 18, 2)
+        if q.n >= 10 and q.w <= q.h * 2 and q.h <= q.w * 2 and (!roof or q.n > roof.n)
+            roof := q
+    if !roof or roof.y + roof.h > 850
+        return
+    g := MineGround(roof.x, roof.y + roof.h), a := mineYaw / 57.2958
+    nowX := mineX + g.ahead * Sin(a) + g.side * Cos(a), nowY := mineY + g.ahead * Cos(a) - g.side * Sin(a)
+    if g.far < 3.5 and A_TickCount - seenAt < 6000 and (nowX - x) ** 2 + (nowY - y) ** 2 < 0.5 {
+        global mineZone
+        ; after pressing it stays away further for a while
+        if mineZone and A_TickCount < mineZone.over and mineZone.size > 4
+            mineZone.x := nowX, mineZone.y := nowY
+        else {
+            if !mineZone
+                LogRun("There is the press, distance " Round(g.far, 2) ". Leaving out the gold on the steps around it")
+            mineZone := { x: nowX, y: nowY, size: 3.6, over: A_TickCount + 90000 }
+        }
+    }
+    x := nowX, y := nowY, seenAt := A_TickCount
+}
+
+; The steps with the gold it can not get are all around the press, and after pressing it knows where that is
+MineNearPress(x, y) {
+    if !mineZone or A_TickCount > mineZone.over
+        return false
+    if (mineZone.x - x) ** 2 + (mineZone.y - y) ** 2 < mineZone.size
+        return true
+    ; gold up on a step looks further away than it is. So what is behind the press from here counts too
+    cx := mineZone.x - mineX, cy := mineZone.y - mineY, dx := x - mineX, dy := y - mineY, long := Sqrt(dx * dx + dy * dy)
+    along := (cx * dx + cy * dy) / Max(0.01, long)
+    return along > 0.8 and along < long and Abs(cx * dy - cy * dx) / Max(0.01, long) < 1.7
+}
+
+; Gold it only sees, that is not on its map: is it worth walking there?
+MineReachable(q) {
+    a := mineYaw / 57.2958
+    return !q.fire and !q.high and !MineNearPress(mineX + q.ahead * Sin(a) + q.side * Cos(a), mineY + q.ahead * Cos(a) - q.side * Sin(a))
+}
+
+MineRocks(shot) {
+    rocks := [], red := MinePieces(shot, IsPressRed, 0, 40, 1780, 800, 12, 24, 35), roofs := []
+    ; the press: from the number above its yellow roof down to its foot
+    for p in MinePieces(shot, IsArrow, 130, 40, 1770, 900, 8, 24, 5)
+        if p.n >= 7 and p.w <= p.h * 2.1 and p.h <= p.w * 2.1
+            roofs.Push(p)
+    for q in MinePieces(shot, IsMineGold, 115, 50, 1770, 890, 8, 24, 4, MineGoldCell) {
+        for p in red
+            if q.x > p.l - 40 and q.x < p.l + p.w + 40 and q.y > p.t - 60 and q.y < p.t + p.h + 60
+                continue 2
+        for p in roofs
+            if Abs(q.x - p.x) < Max(45, p.w * 0.8) and q.y > p.y - Max(60, p.h * 1.5) and q.y < p.y + Max(75, p.h * 1.7)
+                continue 2
+        ; how big it really is, with the distance of the ground under it. The orange edge of the round pads, the glow on the
+        ; pillars and the stream of gold are much lower than a rock
+        g := MineGround(q.x, q.t + q.h), size := 720 / Max(0.3, g.ahead * Cos(MineTilt / 57.2958) + 1.05)
+        ; and sparks or lit stone are only gold here and there
+        ; what is left of a rock that did not melt all the way is small, and there is still gold in it
+        small := q.h < size * 0.16 and q.h > size * 0.048 and g.far < 2 and !(Abs(q.x - 960) < 45 and q.y > 440 and q.y < 610)
+        if (q.h < size * 0.16 and !small) or q.w < size * (small ? 0.055 : 0.07) or q.w > q.h * 4 or q.n * 64 < q.w * q.h * 0.07 or (g.far < 0.6 and q.n < (small ? 4 : 32))
+            continue
+        ; your character in the light of the flame
+        if g.far < 0.25 and q.h < size * 0.27 and Abs(q.x - 960) < 40
+            continue
+        ; fire has a nearly white middle, and the round pads a light blue one
+        hot := 0, blue := 0
+        loop 100 {
+            c := MinePixel(shot, q.l + q.w * (Mod(A_Index - 1, 10) + 0.5) / 10, q.t + q.h * ((A_Index - 1) // 10 + 0.5) / 10)
+            hot += ((c >> 16) & 255) > 247 and ((c >> 8) & 255) > 215 and (c & 255) > 90
+            blue += (c & 255) > 215 and ((c >> 8) & 255) > 185 and ((c >> 16) & 255) < 235
+        }
+        if blue >= 12 and q.w > q.h * 1.25
+            continue
+        ; rocks next to each other
+        parts := Max(1, Min(4, Round(q.w / size / 0.45)))
+        loop parts {
+            nth := A_Index - 1, x := q.l + q.w * (A_Index - 0.5) / parts, low := q.t + q.h, found := false
+            ; exactly how low it goes
+            while !found and low > q.t + q.h - 28 {
+                low -= 4
+                loop 9 {
+                    c := MinePixel(shot, x + (A_Index - 5) * q.w / parts / 10, low)
+                    if IsMineGold((c >> 16) & 255, (c >> 8) & 255, c & 255) {
+                        found := true
+                        break
+                    }
+                }
+            }
+            g := MineGround(x, low + 10)
+            ; sparks right at your character have no crystal
+            near := g.far < 0.3 and q.n < 60
+            ; real gold has gray crystal around it. Your character and the fire are much brighter, and the stream of gold,
+            ; the press, the columns and the round pads have no crystal
+            gold := 0, crystal := 0, azure := 0, bright := 0, lit := 0, pure := 0, redder := 0, ice := 0
+            loop 14 {
+                yy := q.t + (low - q.t) * (A_Index - 0.5) / 14
+                loop 14 {
+                    c := MinePixel(shot, q.l + q.w * (nth + (A_Index - 0.5) / 14) / parts, yy), cr := (c >> 16) & 255, cg := (c >> 8) & 255, cb := c & 255
+                    if IsMineGold(cr, cg, cb)
+                        gold += 1, bright += IsLitGold(cr, cg, cb), lit += cr > 247, pure += cr > 222 and cb < 40
+                    else if cb > 115 and cb > cr * 1.2 and cg < cb * 0.8 and cr > 35
+                        crystal += 1, azure += 1
+                    else if cr > 95 and cb > 85 and Abs(cr - cb) < 75 and cg > cr * 0.62 and cg < Max(cr, cb) * 1.05 and Max(cr, cg, cb) < 215
+                        crystal += 1
+                    else if cr > 130 and cg < cr * 0.56
+                        redder += 1
+                    else if cb > 215 and cg > 185 and cr < 235
+                        ice += 1
+                }
+            }
+            burns := hot >= 10 or lit > gold * 0.2
+            ; orange in the shade can be wood or a lamp too, but only gold has blue crystal in between
+            if !burns and bright < gold * 0.3 and azure < 5
+                continue
+            if azure < 8 and (q.n < 7 or (near and (crystal < 20 or q.n < 30)))
+                continue
+            if small and (burns or crystal < 8 or gold < 14 or ice > 14 or redder > 9 or (gold < 20 and azure < 8))
+                continue
+            if !burns and (crystal < 4 or pure > gold * 0.55 or redder > 48 or (ice > 23 and redder > 7))
+                continue
+            g.x := x, g.y := q.y, g.fire := burns, g.high := !burns and MineHigh(shot, x, low, q.w / parts, q.h), g.small := small, g.tiny := q.h < size * 0.1, g.low := low, g.l := q.l + q.w * nth / parts, g.t := q.t, g.w := q.w / parts, g.h := q.h
+            if burns or !MineSelf(shot, g, q.t, low, q.w / parts)
+                rocks.Push(g)
+        }
+    }
+    return rocks
+}
+
+; The way along the rocks with the least walking: tries every rock as the first one, always goes on to the nearest one
+; from there, and takes the shortest way. Gives the first 5 of it. going = it is walking to the one ahead already
+; It sticks to the one it goes to until that is melted or can not be reached. Then it looks again what is the best from there,
+; so that it does not walk past gold it only saw on the way
+MineKeepWay(rocks, going) {
+    global minePlan
+    way := []
+    for m in minePlan {
+        found := 0
+        for q in rocks
+            if q.rock = m
+                found := q
+        ; the map was started anew: the one at the same place
+        if !found
+            for q in rocks
+                if (q.rock.x - m.x) ** 2 + (q.rock.y - m.y) ** 2 < (m = minePlan[1] ? 0.16 : 0.1)
+                    found := q
+        for q in way
+            if found = q
+                found := 0
+        if found
+            way.Push(found)
+    }
+    ; something is in the way to it: then it may well be a different one
+    if way.Length and !MineWall(way[1]) and way[1].far < 4 {
+        minePlan := [way[1].rock]
+        return [way[1]]
+    }
+    way := MineRoute(rocks, going), minePlan := way.Length ? [way[1].rock] : []
+    return way
+}
+
+; The game draws a thin black line around gold that is close or that burns, on top of the fire and the smoke. From a point inside
+; of it, 24 lines go outwards until they meet that black. Gives its middle and how big it is, or 0 when there is no such line
+MineEdge(shot, x, y, reach) {
+    static ways := 0
+    if !ways {
+        ways := []
+        loop 24
+            ways.Push([Cos((A_Index - 1) * 0.261799), Sin((A_Index - 1) * 0.261799)])
+    }
+    k := shot.h / 1009, bits := shot.bits, w := shot.w, h := shot.h, half := w / 2, hits := 0, sx := 0, sy := 0, area := 0, far := 0
+    gold := 0, blue := 0, ice := 0, seen := 0, low := 0, missed := 0
+    for way in ways {
+        r := 2, found := 0
+        while r < reach {
+            px := Integer(half + (x + way[1] * r - 960) * k), py := Integer((y + way[2] * r) * k)
+            if px < 0 or py < 0 or px >= w or py >= h
+                break
+            c := NumGet(bits, (py * w + px) * 4, "uint")
+            if (c & 255) < 26 and (c >> 8 & 255) < 24 and (c >> 16 & 255) < 26 {
+                found := r
+                break
+            }
+            if !(r & 3) {
+                cr := c >> 16 & 255, cg := c >> 8 & 255, cb := c & 255, seen += 1
+                ; gold, gold that glows white, and the blue crystal around it
+                if (cr > 100 and cb < cr * 0.62 and cg > cr * 0.45 and cg < cr * 0.92) or (cr > 200 and cg > 175 and cb > 90 and cr > cb + 6)
+                    gold += 1
+                else if cb > 165 and cg > cb * 0.68 and cr < cb
+                    ice += 1
+                else if cb > 50 and cb > cr * 1.04 and cr > 24 and cg < cb * 1.04
+                    blue += 1
+            }
+            r += 1
+        }
+        if !found {
+            ; it can not be closed any more
+            if (missed += 1) > 4
+                return 0
+            continue
+        }
+        hits += 1, sx += way[1] * found, sy += way[2] * found, area += found * found, far := Max(far, found), low := Max(low, y + way[2] * found)
+    }
+    size := Sqrt(area / hits)
+    ; round enough, and gold or its crystal in it. The more complete the line is, the less that matters
+    if size < 5 or far > size * 2.3 or ice > seen * 0.35 or gold + blue < seen * (hits > 22 ? 0.12 : 0.3) or gold < seen * (hits > 22 ? 0.015 : 0.06)
+        return 0
+    return { x: x + sx / hits, y: y + sy / hits, hits: hits, size: size, low: low }
+}
+
+; Looks for it around a place. wide = how many pixels the distance to the camera is there, most = how far away from that place
+MineOre(shot, x, y, wide, most := 0.15, big := 0.24) {
+    static spots := 0
+    if !spots {
+        spots := []
+        for ring in [0, 1, 2, 3, 4, 5]
+            loop ring ? ring * 6 : 1
+                a := (A_Index - 1) * 6.2832 / Max(1, ring * 6), spots.Push([Cos(a) * ring * 0.03, Sin(a) * ring * 0.03, ring * 0.03])
+    }
+    best := 0, tried := 0, k := shot.h / 1009
+    for s in spots {
+        if s[3] > most + 0.001 or tried > 14 or (best and s[3] > best.ring + 0.001)
+            break
+        px := x + s[1] * wide, py := y + s[2] * wide, sx := Integer(shot.w / 2 + (px - 960) * k), sy := Integer(py * k)
+        if sx < 0 or sy < 0 or sx >= shot.w or sy >= shot.h
+            continue
+        c := NumGet(shot.bits, (sy * shot.w + sx) * 4, "uint"), cr := c >> 16 & 255, cg := c >> 8 & 255, cb := c & 255
+        ; only from a point that can be gold or crystal
+        if s[3] and !((cr > 100 and cb < cr * 0.62 and cg > cr * 0.45) or (cr > 200 and cg > 175 and cb > 90) or (cb > 50 and cb > cr * 1.04 and cr > 24 and cg < cb * 1.04 and !(cb > 165 and cg > cb * 0.68)))
+            continue
+        tried += 1
+        if !(e := MineEdge(shot, px, py, wide * big))
+            continue
+        ; once more from its own middle, that is more exact
+        if f := MineEdge(shot, e.x, e.y, wide * big)
+            e := f
+        e.ring := s[3], e.part := e.size / wide, e.wide := wide
+        if !best or e.size > best.size * 1.2
+            best := e
+    }
+    return best
+}
+
+; Looks for the black line around gold it knows, where that has to be now. When it is there, it knows exactly where the gold is
+; and how big, also in the middle of the fire
+MineWatch(m, shot, most := 0.09) {
+    g := MineTo(m), a := MineTilt / 57.2958, deep := (g.ahead + Cos(a) + 0.05) * Cos(a) + (Sin(a) + 0.03) * Sin(a)
+    if deep < 0.35
+        return 0
+    wide := 720 / deep, spot := MineSpot(g.ahead, g.side, 0.07), x := spot.x + m.mx * wide, y := spot.y + m.my * wide
+    if x < 150 or x > 1770 or y < 60 or y > 925 or !(e := MineOre(shot, x, y, wide, most))
+        return 0
+    MineFound(m, e)
+    return e
+}
+
+; That is where it is
+MineFound(m, e) {
+    p := MineGround(e.x, e.low + 4), b := mineYaw / 57.2958
+    m.x := mineX + p.ahead * Sin(b) + p.side * Cos(b), m.y := mineY + p.ahead * Cos(b) - p.side * Sin(b)
+    m.now := m.sized := minePicture, m.at := A_TickCount, m.missed := m.lost := 0, m.px := e.x, m.py := e.y, m.size := e.part
+    spot := MineSpot(p.ahead, p.side, 0.07), m.mx := (e.x - spot.x) / e.wide, m.my := (e.y - spot.y) / e.wide
+}
+
+; In the picture, so it can walk there without turning the camera
+MineInView(q) {
+    if q.far > 2.6 or A_TickCount - q.rock.at > 2500
+        return false
+    spot := MineSpot(q.ahead, q.side, 0.06)
+    return spot.x > 200 and spot.x < 1720 and spot.y > 100 and spot.y < 850
+}
+
+; The keys for the eight ways to walk, from straight ahead to the right all the way around
+MineWays := [["w"], ["w", "d"], ["d"], ["s", "d"], ["s"], ["s", "a"], ["a"], ["w", "a"]]
+
+; The keys that walk that way, in degrees from straight ahead. It keeps the ones it holds as long as they are about right
+MineTowards(turn) {
+    static last := 0
+    if Abs(Mod(turn - last * 45 + 36180, 360) - 180) > 31
+        last := Mod(Round(turn / 45) + 8, 8)
+    return MineWays[last + 1]
+}
+
+MineRoute(rocks, going := false) {
+    best := [], least := 1e9
+    count := Min(5, rocks.Length)
+    for first in rocks {
+        if first.far > 5
+            continue
+        way := [first], used := Map(first, true)
+        ; turning takes time too, and it should not change its mind all the time
+        long := first.far * 1.7 + (MineInView(first) ? 0 : 1.2 + Abs(first.turn) / 600) + MineWall(first) - (going and Abs(first.turn) < 14 ? 0.5 : 0) - (first.rock.size and first.rock.size < 0.045 and first.far < 1 ? 0.6 : 0), at := first
+        while way.Length < count {
+            near := 0, nearest := 1e9
+            for q in rocks
+                if !used.Has(q) and (d := Sqrt((q.ahead - at.ahead) ** 2 + (q.side - at.side) ** 2)) < nearest
+                    nearest := d, near := q
+            used[near] := true, way.Push(near), at := near
+            ; what is in reach from there costs no walking. What comes later counts less, as it plans again on the way
+            long += Max(0, nearest - MineReach) * 0.7 ** (way.Length - 1)
+        }
+        if long < least
+            least := long, best := way
+    }
+    return best
+}
+
+; Is there something on the way to it that it walked against before? That counts as this much walking
+MineWall(to) {
+    i := mineWalls.Length, cost := 0
+    while i > 0 {
+        p := mineWalls[i]
+        if A_TickCount > p.over
+            mineWalls.RemoveAt(i)
+        else {
+            w := MineTo(p), along := (w.ahead * to.ahead + w.side * to.side) / Max(0.01, to.far)
+            if along > -0.05 and along < to.far and Abs(w.ahead * to.side - w.side * to.ahead) / Max(0.01, to.far) < 0.28
+                cost := Min(2, cost + 1)
+        }
+        i -= 1
+    }
+    return cost
+}
+
+; Where this place in the picture is on the ground, seen from your character: how far ahead, how far to the side, how far
+; away and how far to turn. 1 = as far as the camera is from your character. Only right with the tilt of MineLevel. high = when
+; it is not on the ground
+MineGround(x, y, high := 0) {
+    a := MineTilt / 57.2958, dy := y - 504
+    long := (Sin(a) + 0.1 - high) / Max(20, 720 * Sin(a) + dy * Cos(a))
+    ahead := long * (720 * Cos(a) - dy * Sin(a)) - Cos(a) - 0.05, side := long * (x - 960)
+    return { ahead: ahead, side: side, far: Sqrt(ahead * ahead + side * side), turn: DllCall("msvcrt\atan2", "double", side, "double", ahead, "cdecl double") * 57.2958 }
+}
+
+; The other way around: where this place on the ground is in the picture, high = how far above the ground
+MineSpot(ahead, side, high := 0) {
+    a := MineTilt / 57.2958, up := Sin(a) + 0.1 - high, out := ahead + Cos(a) + 0.05
+    deep := out * Cos(a) + up * Sin(a), down := up * Cos(a) - out * Sin(a)
+    return { x: 960 + side / Max(0.1, deep) * 720, y: 504 + down / Max(0.1, deep) * 720 }
+}
+
+; Tilts the camera the same every time, so that the distances are right: all the way down, and then up a bit
+MineLevel(id) {
+    ; not while you move the mouse yourself
+    loop 40 {
+        if A_TimeIdleMouse > 400
+            break
+        Pause2(100, id)
+    }
+    mineCam.off := false, from := A_TickCount
+    TurnCamera(0, 500, id)
+    Pause2(60, id)
+    TurnCamera(0, -Round((80 - MineTilt) / (MineTurn * 0.745)), id)
+    mineCam.flat := mineCam.looks := mineCam.few := 0, mineCam.at := A_TickCount
+    if A_TimeIdleMouse < A_TickCount - from
+        mineCam.off := true
+    Pause2(120, id)
+}
+
+; Turns the camera this many degrees and remembers it
+; Turning moves the mouse pointer a bit each time. After a few turns it can be on another screen, and then the next click brings
+; another window to the front. So it goes back to the middle before that
+MinePointer() {
+    pt := Buffer(8, 0), at := Buffer(8, 0), rc := Buffer(16, 0)
+    if !(h := WinActive(Roblox))
+        return
+    DllCall("GetCursorPos", "ptr", pt), DllCall("ClientToScreen", "ptr", h, "ptr", at), DllCall("GetClientRect", "ptr", h, "ptr", rc)
+    w := NumGet(rc, 8, "int"), t := NumGet(rc, 12, "int"), x := NumGet(pt, 0, "int") - NumGet(at, 0, "int"), y := NumGet(pt, 4, "int") - NumGet(at, 4, "int")
+    if x < w * 0.13 or x > w * 0.87 or y < t * 0.12 or y > t * 0.8
+        DllCall("SetCursorPos", "int", Round(NumGet(at, 0, "int") + w * 0.5), "int", Round(NumGet(at, 4, "int") + t * 0.35))
+}
+
+MineTurnBy(turn, id) {
+    ; what is drawn would hang in the wrong place while the picture turns
+    if espList.Has("goal")
+        espList.Delete("goal")
+    MinePointer()
+    MineWalked()
+    global mineYaw
+    steps := Round(turn / MineTurn), mineYaw += steps * MineTurn, from := A_TickCount
+    TurnCamera(steps, 0, id)
+    ; the mouse was moved meanwhile: that turned the camera too
+    if A_TimeIdleMouse < A_TickCount - from
+        mineCam.off := true
+}
+
+; Adds up how far it walked since the last time, for its own place on the map
+MineWalked() {
+    global mineX, mineY, mineWalk, mineWentX, mineWentY
+    now := A_TickCount, went := Min(1500, now - mineWalk) / 1000 * mineSpeed, a := mineYaw / 57.2958
+    front := (GetKeyState("w") ? 1 : 0) - (GetKeyState("s") ? 1 : 0), right := (GetKeyState("d") ? 1 : 0) - (GetKeyState("a") ? 1 : 0)
+    if front and right
+        went *= 0.707
+    mineX += went * (front * Sin(a) + right * Cos(a)), mineY += went * (front * Cos(a) - right * Sin(a)), mineWalk := now
+    mineWentX += went * (front * Sin(a) + right * Cos(a)), mineWentY += went * (front * Cos(a) - right * Sin(a))
+}
+
+; Puts the gold of this picture on the map, and uses what it knew already to correct its own place. Gives how much of the
+; way it thought it walked was true
+; Is this gold up on a stone step? The fire does not get up there. The steps are light gray and brown, the floor of the mine is
+; green or blue
+MineSorted(list, value) {
+    i := 1
+    while i <= list.Length and list[i] < value
+        i += 1
+    list.InsertAt(i, value)
+}
+
+MineHigh(shot, x, low, w, h) {
+    ; the stone below it, twice, and on both sides. The numbers come from 384 marked ores,
+    ; also from floor in the warm light of the lamps
+    size := 720 / Max(0.3, MineGround(x, low + 10).ahead * Cos(MineTilt / 57.2958) + 1.05), wide := Min(w, size * 0.35)
+    greens := [], blues := [], lights := []
+    for at in [[x, low + size * 0.05, wide], [x, low + size * 0.09, wide], [x - w / 2 - size * 0.1, low + size * 0.02, size * 0.1], [x + w / 2 + size * 0.1, low + size * 0.02, size * 0.1]] {
+        rs := gs := bs := n := 0
+        loop 3 {
+            yy := at[2] + (A_Index - 2) * 5
+            if yy > 890 or yy < 40
+                continue
+            loop 9 {
+                xx := at[1] + (A_Index - 5) * at[3] / 9
+                if xx < 120 or xx > 1770
+                    continue
+                c := MinePixel(shot, xx, yy), rs += (c >> 16) & 255, gs += (c >> 8) & 255, bs += c & 255, n += 1
+            }
+        }
+        n := Max(1, n), rs := Max(1, rs / n), gs := Max(1, gs / n), bs := Max(1, bs / n)
+        MineSorted(greens, gs / rs), MineSorted(blues, bs / gs), MineSorted(lights, Max(rs, gs, bs) / 100)
+    }
+    return greens[2] * -3.808 + greens[3] * -2.971 + blues[2] * 4.865 + blues[3] * 2.875 + lights[3] * 3.96 + lights[2] * 3.17 + h / size * 8.078 + (-11.372) > 0
+}
+
+; Too flat for 5 seconds: no gold in the upper part of the picture in all that time, although it saw enough of it
+MineFlat() => mineCam.flat and A_TickCount - mineCam.flat > 5000 and mineCam.looks > 3 and mineCam.looks >= (mineCam.looks + mineCam.few) * 0.4
+
+MineLearn(shot, id) {
+    global mineX, mineY, mineSpeed, minePicture, mineMap, mineSure, mineBurn
+    static lastX := 0, lastY := 0, lost := 0, went := 0, real := 0, odd := 0
+    MineWalked(), MineSeePress(shot)
+    a := mineYaw / 57.2958, seen := [], now := minePicture += 1, rocks := []
+    if !mineMap.Length
+        lastX := mineX, lastY := mineY, went := 0, real := 0
+    all := MineRocks(shot), high := 9999, gold := 0
+    for q in all
+        if !q.fire
+            gold += 1, high := Min(high, q.low)
+    ; looking down as it should, gold far away is at the top of the picture. When all of it is lower, the camera is too flat
+    if gold and high < 200
+        mineCam.flat := mineCam.looks := mineCam.few := 0
+    else if gold >= 3
+        mineCam.flat := mineCam.flat ? mineCam.flat : A_TickCount, mineCam.looks += 1
+    else if mineCam.flat
+        mineCam.few += 1
+    for q in all
+        if q.far < 3.5
+            q.ex := q.ahead * Sin(a) + q.side * Cos(a), q.ey := q.ahead * Cos(a) - q.side * Sin(a), rocks.Push(q)
+    ; where it really is: the place from which most of the rocks fit the ones it knows. It may have walked against something
+    goX := mineX - lastX, goY := mineY - lastY, step := Sqrt(goX * goX + goY * goY), room := 0.3 + step, tries := [[0, 0]]
+    close := 0
+    for q in rocks
+        close += q.far < 2.6 and !q.fire
+    for q in rocks {
+        q.fits := []
+        if q.far > (close < 3 ? 3.5 : 2.6) or q.fire
+            continue
+        for m in mineMap {
+            ox := m.x - mineX - q.ex, oy := m.y - mineY - q.ey
+            if Abs(ox) < room + 0.3 and Abs(oy) < room + 0.3 {
+                q.fits.Push([ox, oy])
+                if ox * ox + oy * oy < room * room and tries.Length < 60
+                    tries.Push([ox, oy])
+            }
+        }
+    }
+    most := 0, fixX := 0, fixY := 0
+    for o in tries {
+        sum := 0, count := 0, sx := 0, sy := 0, weight := 0
+        for q in rocks {
+            nearest := wide := 0.1 + 0.07 * q.far, hit := 0
+            for f in q.fits
+                if (d := Sqrt((f[1] - o[1]) ** 2 + (f[2] - o[2]) ** 2)) < nearest
+                    nearest := d, hit := f
+            if hit
+                part := (1 - nearest / wide) / (0.5 + q.far), sum += part, count += 1, sx += hit[1] * part, sy += hit[2] * part, weight += part
+        }
+        sum -= 0.1 * Sqrt(o[1] ** 2 + o[2] ** 2)
+        if count > 1 and sum > most and weight
+            most := sum, fixX := sx / weight, fixY := sy / weight
+    }
+    mineX += fixX, mineY += fixY
+    ; the flame hides the rock that burns, so it is aimed at from memory. A correction by other rocks must not move that aim
+    ; Only when it did not get as far as it thinks, because something is in the way, that is real
+    if mineBurn {
+        back := step > 0.005 ? Max(-step, Min(0, (fixX * goX + fixY * goY) / step)) / step : 0
+        mineBurn.x += (fixX - back * goX) * 0.85, mineBurn.y += (fixY - back * goY) * 0.85
+    }
+    if most
+        mineSure := A_TickCount
+    ; none of what it sees fits, although it knows gold here: a wall pushes the camera close to you, or something hides it.
+    ; That picture does not go on the map
+    here := 0
+    for m in mineMap
+        if m.seen > 2 and (g := MineTo(m)).far < 1.8 and g.ahead > -0.2 and (spot := MineSpot(g.ahead, g.side, 0.06)).x > 220 and spot.x < 1680 and spot.y > 90 and spot.y < 780
+            here += 1
+    odd := here > 1 and !most ? odd + 1 : 0
+    ; how much of the way it really went
+    moved := -1
+    if step > 0.01 and most
+        went += step, real += ((mineX - lastX) * goX + (mineY - lastY) * goY) / step
+    if went > 0.12
+        moved := Max(0, real / went), went := 0, real := 0
+    if moved > 0.6
+        mineSpeed := Max(0.24, Min(0.45, mineSpeed * (1 + (Min(1.6, moved) - 1) * 0.3)))
+    lastX := mineX, lastY := mineY
+    for q in rocks {
+        q.x9 := mineX + q.ahead * Sin(a) + q.side * Cos(a), q.y9 := mineY + q.ahead * Cos(a) - q.side * Sin(a), q.old := 0
+        nearest := 0.14 + q.far * 0.12
+        for m in mineMap
+            if (d := Sqrt((m.x - q.x9) ** 2 + (m.y - q.y9) ** 2) - (m.skip > A_TickCount ? 0.06 : 0)) < nearest
+                nearest := d, q.old := m
+        seen.Push(q)
+    }
+    ; nothing fits any more, so the map is wrong. Start a new one
+    close := 0, known := 0
+    for q in seen
+        if q.far < 1.8 and !q.fire
+            close += 1, known += q.old ? 1 : 0
+    lost := close >= 3 and known * 4 < close ? lost + 1 : 0, checks := 0
+    if lost >= 3 {
+        LogRun("The map does not fit any more. Starting a new one")
+        mineMap := [], lost := 0
+        for q in seen
+            q.old := 0
+    }
+    for q in seen {
+        m := q.old
+        ; what burns can be a rock it knows, but never a new one
+        ; and the fire is still there for a moment after it stopped
+        if q.fire or (!m and odd and odd < 12) or (!m and q.far < 1 and A_TickCount - mineLit < 900) {
+            ; the black line around it tells that it is gold, also in the fire
+            wide := 720 / Max(0.35, q.ahead * Cos(MineTilt / 57.2958) + 1.05), e := 0
+            if q.far < 0.9 and !odd and m != mineBurn and (checks += 1) < 3
+                e := MineOre(shot, q.x, (q.t + q.low) / 2, wide, 0.06)
+            if !e {
+                if m
+                    m.missed := 0, m.hot := now
+                continue
+            }
+            p := MineGround(e.x, e.low + 4), q.x9 := mineX + p.ahead * Sin(a) + p.side * Cos(a), q.y9 := mineY + p.ahead * Cos(a) - p.side * Sin(a), m := 0, nearest := 0.13
+            for v in mineMap
+                if (d := Sqrt((v.x - q.x9) ** 2 + (v.y - q.y9) ** 2)) < nearest
+                    nearest := d, m := v
+            if m and m.now = now
+                continue
+            q.x := e.x, q.low := e.low, q.t := e.y * 2 - e.low, q.high := false
+        }
+        if !m
+            mineMap.Push(m := { x: q.x9, y: q.y9, seen: 0, missed: 0, tries: 0, skip: 0, now: 0, at: 0, hot: 0, lost: 0, lit: 0, px: 0, py: 0, mx: 0, my: 0, size: 0, sized: 0, done: 0, small: false, tiny: false, high: 0 })
+        else {
+            ; what is closer is measured better
+            part := q.far < 1 ? 0.5 : 0.25
+            m.x += (q.x9 - m.x) * part, m.y += (q.y9 - m.y) * part
+        }
+        m.seen += 1, m.missed := 0, m.lost := 0, m.now := now, m.at := A_TickCount, m.px := q.x, m.small := q.small, m.tiny := q.tiny
+        ; one look can be wrong, so it counts them
+        if q.far < 2.5
+            m.high := Max(-3, Min(5, m.high + (q.high ? 1 : -1)))
+        ; the front one of a pile, not the middle of all of it
+        g := MineGround(q.x, q.low), m.py := Max((q.t + q.low) / 2, q.low - 0.12 * 720 / Max(0.3, g.ahead * Cos(MineTilt / 57.2958) + 1.05))
+    }
+    ; the gold that burns, and what it did not see close by although it should
+    if mineBurn
+        MineWatch(mineBurn, shot)
+    checks := 0
+    for m in mineMap
+        if m.now != now and m != mineBurn and m.seen > 1 and MineTo(m).far < 0.75 and (checks += 1) < 4
+            MineWatch(m, shot, 0.06)
+    ; what should be in the picture and is not there any more is gone
+    ; when it sees other gold it knows around here, the view is free
+    free := 0
+    for m in mineMap
+        free += m.now = now and m.seen > 3 and MineTo(m).far < 1.8
+    i := mineMap.Length
+    while i > 0 {
+        m := mineMap[i], g := MineTo(m)
+        if A_TickCount - m.at > 12000
+            mineMap.RemoveAt(i)
+        else if m.now != now and m.hot != now {
+            spot := MineSpot(g.ahead, g.side, 0.06)
+            if g.far < 1.8 and g.ahead > -0.5 and spot.x > 220 and spot.x < 1680 and spot.y > 90 and spot.y < 780
+                if m.done or (m.skip < A_TickCount and (m.missed += 1) >= (m.seen > 3 ? 5 : 3) and (!minePlan.Length or minePlan[1] != m or A_TickCount - m.at > (g.far > 1 ? 3000 : free > 1 ? 650 : 1200)))
+                    mineMap.RemoveAt(i)
+        }
+        i -= 1
+    }
+    return moved
+}
+
+; Where something on the map is, seen from your character
+MineTo(m) {
+    dx := m.x - mineX, dy := m.y - mineY, a := mineYaw / 57.2958
+    ahead := dx * Sin(a) + dy * Cos(a), side := dx * Cos(a) - dy * Sin(a)
+    return { ahead: ahead, side: side, far: Sqrt(ahead * ahead + side * side), turn: DllCall("msvcrt\atan2", "double", side, "double", ahead, "cdecl double") * 57.2958, rock: m }
+}
+
+; ---------- THE MAP OF THE MINE ----------
+; The mine is the same every time, so it has a map of it. 1 = as far as the camera is from your character, x goes to the right
+; and y goes up. In the drawing every sign is a square of 0.08: # = wall, I = something high, the flame does not get past it,
+; o = something low, g = gold, . = free floor
+MineAtlas := {
+    x: -2.44, y: -1.24,
+    floor: [
+        "##################################################################",
+        "##################################################################",
+        "######################################o###########################",
+        "##################################oooo..ooooo#####################",
+        "################################oooooo..ooooIII###################",
+        "##############################...oooooo.ooooIIIo.#################",
+        "#############################....oooooo...ooIIIg..################",
+        "############################......ooooo...ooooII...###############",
+        "############################......oooo.....oooIIoo..##############",
+        "###########################..........................#############",
+        "###########################....................oo.....############",
+        "###########################.....................o.oo..oo##########",
+        "###########################.......................oo..Ioo#########",
+        "##########################............................IIgg########",
+        "##########################............oo..............IIgg########",
+        "#######...##############....oo........oo...............oooo#######",
+        "######.....................oooo..........oo............ooooo######",
+        "#####......................oooo.....gg...oo............oooooo#####",
+        "####........................oo......gg...oogg.....g....oooooo#####",
+        "###.....................................oo.g......gg...ooooooo####",
+        "##.....................................................oooooooo###",
+        "#............................II........................oooo.ooo###",
+        "#............................II........................ooo..ggo###",
+        "#....................................................oo.....g..###",
+        "#....................II.................I............oo....o...###",
+        "#....IIIII..........III...........oo...IIIg...............oo...###",
+        "##...IIIIIIII.......III..........oooo...Iggg.........gg.....o..###",
+        "##..IIIIIIIII......IIIII.........ooo..........gg.....gg...oog..###",
+        "##..IIIIIIIII......IIIIIo.........oo..................oooooogg.###",
+        "##..oIIIIIIII......IIIIIooo.....o..................oo..o..oo...###",
+        "##..IIIIIIIII......IIIIIoooo.....oooo..............oo.....o....###",
+        "##..IIIIIIIII......IIIII.oo........oo......oo......oo.....I....###",
+        "##...IIIIIIII......IIIII...........................oo....III...###",
+        "##...IIIIIIIo........I...............I...........ggoo....oIoggo###",
+        "##.....oooooo.......................II..o........ggoo....oooogo###",
+        "##.....oooooo....oo.oo..............II..o................oooooo###",
+        "##.....oooooo...ooo.oo...............goo..................ooooo###",
+        "##.....goo...........ooo...II.........oo.....II...........oooII###",
+        "####.................oooo..II.........o.......Ioo.........oooII###",
+        "######..........gg...ooo...II...................oo....gg..ooooI###",
+        "#######..........g....................................gg.ooooo####",
+        "#######oooo.......ooo................oo...................ooo#####",
+        "########ooooo.....oo.................o.....o............Iogo######",
+        "########oooooo............oo...............o...........IIIgg######",
+        "#########oooo..............ooo..............gg....oo...II.o#######",
+        "#########oogo........gg......g..............gg....oo......########",
+        "##########oIIooo.....gg.....gg....................gg..ooo#########",
+        "###########IIoooo.................................g....o##########",
+        "############oooooo.....................................###########",
+        "#############ooooo....................................############",
+        "##############oggoooo............................ooog#############",
+        "###############ogooooo.......o.........oo........oII##############",
+        "################oooooo......oo..................ooII##############",
+        "#################ooogooo........................ooI###############",
+        "##################oggoooo....................ooooo################",
+        "####################ooIIo....................oooo#################",
+        "#######################IIgg.............gIIIooooo#################",
+        "#########################go..gII........ggIIoooo##################",
+        "############################ggI###.....###########################",
+        "##################################################################"
+    ],
+    ; the round lights on the floor. By those it sees where it is
+    pads: [
+        [1.194, 0.43], [0.026, -0.96], [0.506, 0.679], [0.956, -0.889], [0.849, 1.434], [-0.112, 0.503],
+        [2.157, 0.884], [2.024, 0.158], [-1.404, -0.132], [1.59, -0.536], [1.883, 2.351], [1.202, 2.827],
+        [0.053, 1.735], [-0.702, 1.419], [-1.887, 1.058]
+    ],
+    ; the gold down on the floor, with how high its middle is, in the order of a round through the whole mine: from one to the next
+    ; it is never far. Not the gold up on the steps
+    gold: [
+        [-0.087, -1.089, 0.056], [-0.399, -0.984, 0.043], [-0.807, -0.766, 0.065], [-1.142, -0.485, 0.06], [-1.522, -0.104, 0.07],
+        [-1.831, 0.636, 0.07], [-1.06, 0.394, 0.043], [-0.698, -0.102, 0.04], [-0.084, -0.144, 0.04], [0.607, 0.636, 0.045],
+        [0.96, 1.458, 0.055], [0.495, 2.131, 0.06], [1.044, 2.056, 0.062], [1.606, 2.021, 0.044], [1.342, 2.996, 0.07],
+        [2.127, 2.417, 0.07], [2.406, 1.731, 0.07], [2.423, 1.286, 0.066], [1.891, 1.425, 0.04], [1.318, 1.357, 0.05],
+        [1.562, 0.852, 0.045], [1.99, 0.362, 0.04], [2.471, 0.875, 0.059], [2.252, 0.088, 0.05], [1.604, -0.197, 0.052],
+        [1.748, -0.546, 0.04], [1.16, -0.026, 0.04], [0.816, -1.033, 0.07]
+    ],
+    ; how big each of them looks when all of it is there, in thousandths
+    size: [57, 66, 66, 60, 60, 58, 75, 78, 68, 76, 69, 70, 55, 78, 65, 62, 72, 67, 76, 67, 74, 74, 57, 53, 72, 50, 72, 65],
+    ; what the flame does not get past, and how big it is
+    high: [
+        [1.21, 0.52, 0.06], [0.53, 0.78, 0.06], [0.95, -1, 0.06], [0.8, 1.52, 0.06], [0.04, -1.07, 0.06], [2.25, 0.95, 0.05],
+        [2.07, 0.06, 0.06], [-0.2, 0.5, 0.07], [-1.47, -0.19, 0.06], [1.65, -0.63, 0.06], [1.95, 2.46, 0.06], [1.3, 2.92, 0.06],
+        [-0.05, 1.8, 0.06], [-0.7, 1.53, 0.07], [-0.6, -0.95, 0.09], [2.57, 0.5, 0.08], [1.2, 3.12, 0.1], [-0.72, 1.08, 0.16],
+        [-0.72, 1.3, 0.16], [-1.6, 1.05, 0.17], [-1.6, 1.3, 0.17], [-1.85, 1.05, 0.2], [-1.85, 1.35, 0.2]
+    ],
+    ; the number above the press
+    sign: { x: -0.65, y: 1.06, z: 0.29 },
+    ; where to stand for the press, and where the camera looks then
+    press: { x: -0.585, y: 0.885, yaw: 48 }
+}
+
+; The floor as squares, from the bottom left: 0 = something stands there, 1 = free, 2 = free, but right next to something
+MineFloor() {
+    static made := 0
+    if made
+        return made
+    rows := MineAtlas.floor, wide := StrLen(rows[1]), list := [], walls := [], tight := []
+    loop rows.Length
+        loop parse, rows[rows.Length + 1 - A_Index]
+            list.Push(A_LoopField = "." ? 1 : 0), walls.Push(A_LoopField = "#" ? 1 : 0)
+    for k, free in list
+        if free and !(list[k - 1] and list[k + 1] and list[k - wide] and list[k + wide])
+            tight.Push(k)
+    for k in tight
+        list[k] := 2
+    return made := { list: list, walls: walls, wide: wide, rows: rows.Length, change: 1, shut: [] }
+}
+
+; The number of the square at this place
+MineSquare(x, y) {
+    f := MineFloor()
+    return Max(0, Min(f.rows - 1, Integer((y - MineAtlas.y) / 0.08))) * f.wide + Max(0, Min(f.wide - 1, Integer((x - MineAtlas.x) / 0.08))) + 1
+}
+
+MineOpen(x, y) => MineFloor().list[MineSquare(x, y)]
+
+; Something is there that is not on the map, or only for a while: it goes around that from now on
+MineShut(x, y, size := 0.075, ms := 90000) {
+    f := MineFloor(), here := MineSquare(mineX, mineY)
+    loop 25 {
+        dx := Mod(A_Index - 1, 5) - 2, dy := (A_Index - 1) // 5 - 2, k := MineSquare(x + dx * 0.08, y + dy * 0.08), at := MineMiddle(k)
+        if (at.x - x) ** 2 + (at.y - y) ** 2 > size * size or !f.list[k] or k = here
+            continue
+        f.shut.Push({ k: k, was: f.list[k], over: A_TickCount + ms }), f.list[k] := 0, f.change += 1
+    }
+}
+
+; What was in the way a while ago may be gone
+MineReopen(all := false) {
+    f := MineFloor(), i := f.shut.Length
+    while i > 0 {
+        if all or A_TickCount > f.shut[i].over
+            f.list[f.shut[i].k] := f.shut[i].was, f.shut.RemoveAt(i), f.change += 1
+        i -= 1
+    }
+}
+
+; The place in the middle of a square
+MineMiddle(k) {
+    f := MineFloor()
+    return { x: MineAtlas.x + (Mod(k - 1, f.wide) + 0.5) * 0.08, y: MineAtlas.y + ((k - 1) // f.wide + 0.5) * 0.08 }
+}
+
+; How far it is to walk from every square to the closest of these squares, around everything that stands in the way. 10 is one
+; square further. Close to something counts more, so it keeps some distance
+MineField(goals) {
+    f := MineFloor(), free := f.list, n := f.wide, field := [], list := [], i := 0
+    loop free.Length
+        field.Push(99999)
+    for k in goals
+        field[k] := 0, list.Push(k)
+    while i < list.Length {
+        k := list[i += 1], far := field[k]
+        for to in [k + 1, k - 1, k + n, k - n]
+            if (kind := free[to]) and far + (cost := kind = 1 ? 10 : 15) < field[to]
+                field[to] := far + cost, list.Push(to)
+        ; at an angle only when it does not cut a corner
+        for to in [k + n + 1, k + n - 1, k - n + 1, k - n - 1]
+            if (kind := free[to]) and far + (cost := kind = 1 ? 14 : 21) < field[to] and free[A_Index < 3 ? k + n : k - n] and free[A_Index & 1 ? k + 1 : k - 1]
+                field[to] := far + cost, list.Push(to)
+    }
+    return field
+}
+
+; How far it still is from this place, by such a field. 10 = one square
+MineLeft(field, x, y) {
+    f := MineFloor(), a := (x - MineAtlas.x) / 0.08 - 0.5, b := (y - MineAtlas.y) / 0.08 - 0.5, i := Floor(a), j := Floor(b), best := 99999
+    for ring in [0, 1, 3] {
+        dj := -ring
+        while dj <= 1 + ring {
+            di := -ring
+            while di <= 1 + ring {
+                u := i + di, v := j + dj
+                if u >= 0 and v >= 0 and u < f.wide and v < f.rows and (far := field[v * f.wide + u + 1]) < 99999
+                    best := Min(best, far + 10 * Sqrt((a - u) ** 2 + (b - v) ** 2) * (ring ? 2 : 1))
+                di += 1
+            }
+            dj += 1
+        }
+        if best < 99999
+            break
+    }
+    return best
+}
+
+; Does the flame get from here to there? Only the statues, the press and the thick posts stop it. It goes over barrels, fences
+; and ice. A statue leans over the light next to it, so everything from its foot to the light is in the way. part = 1 is about
+; the edge of it, and with more there is some room
+MineClear(x, y, u, v, part := 1) {
+    static tall := 0
+    if !tall {
+        tall := []
+        for h in MineAtlas.high {
+            light := 0
+            for p in MineAtlas.pads
+                if (p[1] - h[1]) ** 2 + (p[2] - h[2]) ** 2 < 0.029
+                    light := p
+            if !light
+                tall.Push([h[1], h[2], h[3] * 0.8])
+            else
+                loop 4
+                    tall.Push([h[1] + (light[1] - h[1]) * (A_Index - 1) / 3, h[2] + (light[2] - h[2]) * (A_Index - 1) / 3, 0.06])
+        }
+    }
+    return MineFree(tall, x, y, u, v, part)
+}
+
+; Can the camera see that place from here, when it looks in this direction (in radians)? Otherwise the pointer would be on what
+; stands in front of it, and the flame would go there. The heads of the statues lean over the lights on the floor
+MineSight(x, y, a, u, v) {
+    static tall := 0
+    if !tall {
+        tall := []
+        for h in MineAtlas.high {
+            tall.Push(h)
+            for p in MineAtlas.pads
+                if (p[1] - h[1]) ** 2 + (p[2] - h[2]) ** 2 < 0.03
+                    tall.Push([(h[1] + p[1]) / 2, (h[2] + p[2]) / 2, 0.06], [h[1] * 0.2 + p[1] * 0.8, h[2] * 0.2 + p[2] * 0.8, 0.045])
+        }
+    }
+    ; the first half of the way it looks over everything
+    x -= 0.75 * Sin(a), y -= 0.75 * Cos(a)
+    return MineFree(tall, x + (u - x) * 0.5, y + (v - y) * 0.5, u, v, 1)
+}
+
+; Is there a wall between the camera and that place? They are higher than the camera
+MineHidden(u, v) {
+    f := MineFloor(), a := mineYaw / 57.2958, x := mineX - 0.75 * Sin(a), y := mineY - 0.75 * Cos(a), long := Max(0.01, Sqrt((u - x) ** 2 + (v - y) ** 2)), t := 0.1
+    while t < long - 0.15 {
+        if f.walls[MineSquare(x + (u - x) * t / long, y + (v - y) * t / long)]
+            return true
+        t += 0.07
+    }
+    return false
+}
+
+; Is none of these things in the straight line between two places? part = how much of their size counts
+MineFree(things, x, y, u, v, part) {
+    dx := u - x, dy := v - y, long := Max(0.0001, dx * dx + dy * dy)
+    for h in things {
+        t := Max(0, Min(1, ((h[1] - x) * dx + (h[2] - y) * dy) / long))
+        if (x + t * dx - h[1]) ** 2 + (y + t * dy - h[2]) ** 2 < (h[3] * part) ** 2
+            return false
+    }
+    return true
+}
+
+; Which of the eight ways to walk gets it there soonest without turning the camera: 0 = straight ahead, 2 = to the right and so on.
+; It keeps the one it has as long as that is about as good. -1 when there is none
+MineHeading(field, keep := -1) {
+    best := -1, least := 99999, here := MineOpen(mineX, mineY)
+    loop 8 {
+        n := A_Index - 1, a := (mineYaw + n * 45) / 57.2958, dx := Sin(a) * 0.045, dy := Cos(a) * 0.045, went := 0
+        loop 3 {
+            if here and !MineOpen(mineX + dx * A_Index, mineY + dy * A_Index)
+                break
+            went := A_Index
+        }
+        if !went
+            continue
+        cost := MineLeft(field, mineX + dx * went, mineY + dy * went) + (3 - went) * 5 - (n = keep ? 2.5 : 0)
+        if cost < least
+            least := cost, best := n
+    }
+    return best
+}
+
+; The round lights on the floor: a light blue middle with an orange ring. Looks in these parts of the picture (left, top, right,
+; bottom), or in all of it
+MinePads(shot, parts := 0) {
+    static ways := 0
+    if !ways {
+        ways := []
+        loop 24
+            ways.Push([Cos((A_Index - 1) * 0.261799), Sin((A_Index - 1) * 0.261799)])
+    }
+    k := shot.h / 1009, bits := shot.bits, w := shot.w, h := shot.h, half := w / 2, spots := [], pads := []
+    for part in parts ? parts : [[118, 66, 1806, 925]] {
+        y := part[2], goX := parts ? 4 : 6, goY := parts ? 3 : 5
+        while y < part[4] {
+            x := part[1], row := Integer(y * k) * w
+            while x < part[3] {
+                c := NumGet(bits, (row + Integer(half + (x - 960) * k)) * 4, "uint")
+                if (c & 255) > 244 and (c >> 8 & 255) > 238 and (cr := c >> 16 & 255) > 95 and cr < 212 {
+                    ; next to one it already has?
+                    hit := 0
+                    for s in spots
+                        if x - s.r < 14 and s.l - x < 14 and y - s.b < 12 and s.t - y < 12 {
+                            hit := s
+                            break
+                        }
+                    if hit
+                        hit.l := Min(hit.l, x), hit.r := Max(hit.r, x), hit.t := Min(hit.t, y), hit.b := Max(hit.b, y), hit.n += 1, hit.sx += x, hit.sy += y
+                    else
+                        spots.Push({ l: x, r: x, t: y, b: y, n: 1, sx: x, sy: y })
+                }
+                x += goX
+            }
+            y += goY
+        }
+    }
+    for s in spots {
+        if s.n < 3 or s.r - s.l > 330 or s.b - s.t > 260
+            continue
+        cx := s.sx / s.n, cy := s.sy / s.n
+        loop 2 {
+            ring := 0, rays := 0, l := 9999, rr := 0, t := 9999, b := 0
+            for way in ways {
+                r := 2, last := 0, off := 0
+                while r < 200 {
+                    px := Integer(half + (cx + way[1] * r - 960) * k), py := Integer((cy + way[2] * r) * k)
+                    if px < 0 or py < 0 or px >= w or py >= h
+                        break
+                    c := NumGet(bits, (py * w + px) * 4, "uint"), cr := c >> 16 & 255, cg := c >> 8 & 255, cb := c & 255
+                    if cb > 200 and cg > 175 and cr < 225 and cb > cr
+                        last := r, off := 0
+                    else if (off += 1) > 3 + last * 0.12
+                        break
+                    r += 1
+                }
+                if last < 3
+                    continue
+                ex := way[1] * last, ey := way[2] * last, rays += 1, l := Min(l, ex), rr := Max(rr, ex), t := Min(t, ey), b := Max(b, ey)
+                ; orange or pink right behind it
+                loop 5 {
+                    q := last + 1 + A_Index * Max(1, last * 0.06), px := Integer(half + (cx + way[1] * q - 960) * k), py := Integer((cy + way[2] * q) * k)
+                    if px < 0 or py < 0 or px >= w or py >= h
+                        break
+                    c := NumGet(bits, (py * w + px) * 4, "uint"), cr := c >> 16 & 255, cg := c >> 8 & 255, cb := c & 255
+                    if cr > 68 and cr >= cg * 0.98 and cb < 212 {
+                        ring += 1
+                        break
+                    }
+                }
+            }
+            if rays < 12
+                break
+            cx += (l + rr) / 2, cy += (t + b) / 2
+        }
+        wide := rr - l, tall := b - t
+        if rays < 12 or ring < 9 or wide < 12 or tall < 5 or wide < tall * 0.95 or wide > tall * 4.5
+            continue
+        ; the same one can be in two parts
+        for p in pads
+            if Abs(p.x - cx) < 14 and Abs(p.y - cy) < 14
+                continue 2
+        g := MineGround(cx, cy), deep := MineDeep(g.ahead)
+        ; they are all the same size. When it looks smaller, something is in front of it, and then its middle is wrong
+        if wide * deep > 26.6
+            pads.Push({ x: cx, y: cy, ahead: g.ahead, side: g.side, deep: deep, wide: wide, tall: tall })
+    }
+    return pads
+}
+
+; How far a place on the floor is away from the camera, straight ahead
+MineDeep(ahead, high := 0) {
+    a := MineTilt / 57.2958
+    return (ahead + Cos(a) + 0.05) * Cos(a) + (Sin(a) + 0.1 - high) * Sin(a)
+}
+
+; Puts what it sees on the lights of the map: the shift with which the most of them fit, not further than room from where it
+; thinks it is. list = [x, y, deep] of every light it sees, already turned the right way. 0 when none fits
+MineMatch(list, room) {
+    best := 0
+    for v in list
+        for p in MineAtlas.pads {
+            ox := p[1] - v[1] - mineX, oy := p[2] - v[2] - mineY, off := Sqrt(ox * ox + oy * oy)
+            if off > room
+                continue
+            sum := -0.6 * off / room, hits := []
+            for u in list {
+                gate := 0.05 + 0.05 * u[3], nearest := gate, hit := 0
+                for q in MineAtlas.pads
+                    if Abs(dx := q[1] - u[1] - mineX - ox) < nearest and Abs(dy := q[2] - u[2] - mineY - oy) < nearest and (d := Sqrt(dx * dx + dy * dy)) < nearest
+                        nearest := d, hit := q
+                if hit
+                    hits.Push([u, hit]), sum += (1 - 0.6 * nearest / gate) / (0.6 + 0.4 * u[3])
+            }
+            if !best or sum > best.sum
+                best := { sum: sum, hits: hits }
+        }
+    if !best
+        return 0
+    ; the middle of what they say. The close ones know it better
+    sx := 0, sy := 0, all := 0, turn := 0, long := 0
+    for h in best.hits
+        w := 1 / (0.02 + 0.02 * h[1][3] ** 2) ** 2, sx += w * (h[2][1] - h[1][1]), sy += w * (h[2][2] - h[1][2]), all += w
+    x := sx / all, y := sy / all
+    for h in best.hits {
+        ; and how much the direction is off
+        far := Sqrt(h[1][1] ** 2 + h[1][2] ** 2), a := MineAngle(h[2][1] - x, h[2][2] - y) - MineAngle(h[1][1], h[1][2])
+        turn += (Mod(a + 540, 360) - 180) * far, long += far
+    }
+    return { x: x, y: y, hits: best.hits.Length, of: list.Length, turn: turn / Max(0.01, long), sum: best.sum }
+}
+
+; The direction of this step on the map, in degrees from straight up to the right
+MineAngle(x, y) => DllCall("msvcrt\atan2", "double", x, "double", y, "cdecl double") * 57.2958
+
+; Where it is now: as far as it walked since the last look, and then the lights in the picture show how much that is off
+MinePlace(shot) {
+    global mineX, mineY, mineYaw, mineSure, minePicture, mineLost, mineDoubt, mineFits := 0, mineDue := 0, mineWentX, mineWentY, mineInWall
+    static next := 0, free := 0
+    MineWalked(), minePicture += 1
+    ; with a wall behind it the camera is closer, and then nothing is where it should be. For that moment it only counts its steps
+    if MineRoom(mineX, mineY, mineYaw / 57.2958) < 5
+        free := A_TickCount
+    if mineInWall := free != A_TickCount and A_TickCount - free < 2000
+        return true
+    ; in the air everything looks further away
+    if A_TickCount - mineHop < 900
+        return false
+    parts := [], due := 0, a := mineYaw / 57.2958, all := (mineLost > 7 or mineDoubt > 1500) and A_TickCount > next
+    if !all or mineLost < 8
+        for p in MineAtlas.pads {
+            g := MineTo({ x: p[1], y: p[2] }), deep := MineDeep(g.ahead)
+            if deep < 0.35 or deep > 2.7
+                continue
+            spot := MineSpot(g.ahead, g.side), size := (0.12 + 0.05 * deep + 0.05 * Min(4, mineLost)) / deep * 720
+            if spot.x < 118 - size * 0.4 or spot.x > 1806 + size * 0.4 or spot.y < 66 - size * 0.3 or spot.y > 925 + size * 0.3
+                continue
+            parts.Push([Max(118, spot.x - size), Max(66, spot.y - size * 0.75), Min(1806, spot.x + size), Min(925, spot.y + size * 0.75)])
+            ; one with a statue in front of it does not have to be there
+            due += deep < 2 and spot.x > 180 and spot.x < 1740 and spot.y > 90 and spot.y < 890 and MineFree(MineAtlas.high, (mineX - 0.75 * Sin(a) + p[1]) / 2, (mineY - 0.75 * Cos(a) + p[2]) / 2, p[1], p[2], 1)
+        }
+    mineDue := due
+    if !all and !parts.Length
+        return false
+    list := []
+    for p in MinePads(shot, all ? 0 : parts)
+        if p.deep < 2.7
+            list.Push([p.ahead * Sin(a) + p.side * Cos(a), p.ahead * Cos(a) - p.side * Sin(a), p.deep])
+    fit := 0
+    if all {
+        ; it is lost, or only one light fits for a while already, and that can be a wrong one. So it looks at all of the picture.
+        ; Then it takes three to be sure
+        next := A_TickCount + (mineLost > 7 ? 400 : 1000), fit := MineMatch(list, 9)
+        if fit and (fit.hits < 3 or fit.hits < fit.of - 1)
+            fit := 0
+        if fit {
+            mineDoubt := 0, off := Sqrt((fit.x - mineX) ** 2 + (fit.y - mineY) ** 2)
+            if off > 0.15
+                LogRun("Found its place on the map again, off by " Round(off, 2))
+        }
+    }
+    if !fit {
+        fit := MineMatch(list, 0.16 + 0.1 * Min(5, mineLost))
+        ; one light alone, further away, can be another one
+        if fit and fit.hits < 2 and (fit.hits < fit.of or (fit.x - mineX) ** 2 + (fit.y - mineY) ** 2 > 0.06)
+            fit := 0
+    }
+    if !fit {
+        mineLost += due > 0 or all
+        return false
+    }
+    mineFits := fit.hits
+    ; one light alone can be off a bit, so it only goes half of the way
+    part := fit.hits > 1 ? 1 : 0.5
+    mineWentX := mineWentY := 0, mineX += (fit.x - mineX) * part, mineY += (fit.y - mineY) * part, mineYaw += Max(-4, Min(4, fit.turn)) * (fit.hits > 1 ? 0.35 : 0.12), mineLost := 0, mineSure := A_TickCount
+    return true
+}
+
+; Which place and direction on the map fits what it saw all around. lights and gold = [x, y, deep] of every one, seen from where it
+; stands. It tries every two of them on every two of the map that are as far apart, and then looks how much of the rest fits
+MineFit(lights, gold) {
+    ; gold up on the steps, only roughly
+    static steps := [[-1.72, 1.1], [-1.55, 1.25], [-2.05, 1.55], [-1.85, 1.6], [-1.6, 1.7], [-2.1, 1.25], [0.66, 3.21]]
+    pads := MineAtlas.pads, ores := MineAtlas.gold.Clone(), floors := MineFloor(), best := 0, second := 0, pairs := [], tries := []
+    ores.Push(steps*)
+    for u in lights {
+        loop A_Index - 1
+            pairs.Push([u, lights[A_Index], pads])
+        for v in gold
+            if v[3] < 1.8
+                pairs.Push([u, v, MineAtlas.gold])
+    }
+    for pair in pairs {
+        u := pair[1], v := pair[2], dx := v[1] - u[1], dy := v[2] - u[2], long := Sqrt(dx * dx + dy * dy)
+        if long < 0.35 or long > 3.2
+            continue
+        least := (long * 0.97 - 0.05) ** 2, most := (long * 1.03 + 0.05) ** 2, a0 := MineAngle(dx, dy), mx := (u[1] + v[1]) / 2, my := (u[2] + v[2]) / 2
+        for p in pads
+            for q in pair[3] {
+                far := (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2
+                if far < least or far > most
+                    continue
+                ; turned like this, and the middle of the two on top of the middle of those two
+                a := (MineAngle(q[1] - p[1], q[2] - p[2]) - a0) / 57.2958, s := Sin(a), c := Cos(a), x := (p[1] + q[1]) / 2 - (mx * c + my * s), y := (p[2] + q[2]) / 2 - (my * c - mx * s)
+                if floors.walls[MineSquare(x, y)]
+                    continue
+                sum := 0
+                for t in lights {
+                    tx := x + t[1] * c + t[2] * s, ty := y + t[2] * c - t[1] * s, gate := 0.05 + 0.05 * t[3], near := gate
+                    for h in pads
+                        if Abs(dx := h[1] - tx) < near and Abs(dy := h[2] - ty) < near and (d := Sqrt(dx * dx + dy * dy)) < near
+                            near := d
+                    if near < gate
+                        sum += (1 - 0.6 * near / gate) / (0.6 + 0.4 * t[3])
+                }
+                ; no chance any more
+                if best and sum + 0.4 * gold.Length < best.sum - 1
+                    continue
+                for t in gold {
+                    tx := x + t[1] * c + t[2] * s, ty := y + t[2] * c - t[1] * s, gate := 0.07 + 0.05 * t[3], near := gate
+                    for h in ores
+                        if Abs(dx := h[1] - tx) < near and Abs(dy := h[2] - ty) < near and (d := Sqrt(dx * dx + dy * dy)) < near
+                            near := d
+                    sum += 0.6 * (near < gate ? 1 - 0.6 * near / gate : -0.4) / (0.6 + 0.4 * t[3])
+                }
+                other := best and ((best.x - x) ** 2 + (best.y - y) ** 2 > 0.09 or Abs(Mod(best.turn - a * 57.2958 + 900, 360) - 180) > 20)
+                if !best or sum > best.sum {
+                    if other
+                        second := Max(second, best.sum)
+                    best := { sum: sum, x: x, y: y, turn: a * 57.2958 }
+                } else if other
+                    second := Max(second, sum)
+            }
+    }
+    if !best
+        return 0
+    ; all of them together: turned and moved so that they fit best
+    hits := [], a := best.turn / 57.2958, s := Sin(a), c := Cos(a), count := 0
+    for list in [lights, gold]
+        for t in list {
+            tx := best.x + t[1] * c + t[2] * s, ty := best.y + t[2] * c - t[1] * s, lamp := A_Index and list = lights, near := (lamp ? 0.05 : 0.07) + 0.05 * t[3], hit := 0
+            for h in lamp ? pads : MineAtlas.gold
+                if Abs(dx := h[1] - tx) < near and Abs(dy := h[2] - ty) < near and (d := Sqrt(dx * dx + dy * dy)) < near
+                    near := d, hit := h
+            if hit
+                hits.Push([t, hit, (lamp ? 1 : 0.3) / (0.02 + 0.02 * t[3] ** 2) ** 2]), count += lamp
+        }
+    ax := 0, ay := 0, bx := 0, by := 0, all := 0, s := 0, c := 0
+    for h in hits
+        w := h[3], ax += w * h[1][1], ay += w * h[1][2], bx += w * h[2][1], by += w * h[2][2], all += w
+    ax /= all, ay /= all, bx /= all, by /= all
+    for h in hits
+        px := h[1][1] - ax, py := h[1][2] - ay, qx := h[2][1] - bx, qy := h[2][2] - by, w := h[3], c += w * (px * qx + py * qy), s += w * (py * qx - px * qy)
+    turn := MineAngle(s, c) / 57.2958, s := Sin(turn), c := Cos(turn)
+    return { x: bx - (ax * c + ay * s), y: by - (ay * c - ax * s), turn: turn * 57.2958, hits: hits.Length, lights: count, of: lights.Length + gold.Length, sum: best.sum, second: second }
+}
+
+; Finds out where it is and where the camera looks, from the lights on the floor all around. known = it knew that a moment ago:
+; then the direction is still right, and it only takes a look or two. False when it can not tell
+MineWhere(id, known := false, strict := false) {
+    global mineX, mineY, mineYaw, mineLost := 0, mineHop := -99999, mineSure, mineDoubt, mineChecks := []
+    MineKeys(), known := known and !mineCam.off, went := "", tries := 0, moved := 0
+    while tries < 4 {
+        tries += 1
+        if !known
+            MineLevel(id), mineX := 0, mineY := 0
+        list := [], gold := [], fit := 0
+        loop 4 {
+            Pause2(60, id), most := []
+            loop 2 {
+                shot := MineLook(id), pads := MinePads(shot)
+                if pads.Length > most.Length
+                    most := pads
+                ; the gold helps too when it does not know the direction
+                if !known and A_Index = 2
+                    for q in MineRocks(shot) {
+                        deep := MineDeep(q.ahead)
+                        if q.fire or deep > 2.4
+                            continue
+                        ; it measures the front of it, and the map has the middle
+                        a := mineYaw / 57.2958, part := 0.05 / Max(0.2, Sqrt((q.ahead + 0.745) ** 2 + q.side ** 2)), g := [q.ahead + (q.ahead + 0.745) * part, q.side * (1 + part)]
+                        MineAdd(gold, g[1] * Sin(a) + g[2] * Cos(a), g[1] * Cos(a) - g[2] * Sin(a), deep, 0.16)
+                    }
+                Pause2(30, id)
+            }
+            a := mineYaw / 57.2958
+            for p in most {
+                ; with a wall behind it the camera is closer, and then the distances are wrong
+                if p.deep > 2.6 or (known and MineRoom(mineX, mineY, a) > 5)
+                    continue
+                MineAdd(list, p.ahead * Sin(a) + p.side * Cos(a), p.ahead * Cos(a) - p.side * Sin(a), p.deep, 0.12)
+            }
+            fit := 0
+            if known {
+                ; most of the time it is still where it thinks it is: then one or two lights are enough to be sure
+                fit := MineMatch(list, 0.35)
+                if fit and (fit.hits < list.Length * 0.7 or fit.hits < (A_Index < 4 ? 2 : 1) + strict)
+                    fit := 0
+                if !fit and list.Length > 2 {
+                    fit := MineMatch(list, 9)
+                    if fit and fit.hits < (list.Length < 5 ? 3 : Max(4, list.Length * 0.6))
+                        fit := 0
+                }
+                if fit
+                    break
+            } else if A_Index > 1 and list.Length {
+                fit := MineFit(list, gold)
+                ; sure already
+                if fit and fit.hits > 5 and fit.lights > 1 and fit.sum - fit.second > 1.5
+                    break
+            }
+            if A_Index < 4
+                MineTurnBy(90, id), Pause2(40, id)
+        }
+        ; the mouse was moved while the camera turned: then these looks do not belong together
+        if mineCam.off and moved < 6 {
+            LogRun("The mouse was moved while it looked around. Looking again")
+            known := false, moved += 1, tries -= 1
+            continue
+        }
+        if fit and (known or (fit.hits > 3 and fit.sum - fit.second > 0.7)) {
+            off := known ? Sqrt((fit.x - mineX) ** 2 + (fit.y - mineY) ** 2) : 0
+            mineX := fit.x, mineY := fit.y, mineYaw += known ? fit.turn * 0.5 : fit.turn, mineSure := mineWalk := A_TickCount, mineDoubt := 0
+            LogRun("Found its place on the map: " Round(mineX, 2) ", " Round(mineY, 2) ", looking " Round(Mod(mineYaw + 3600, 360)) ", by " fit.hits " of " fit.of (known ? " lights" : " lights and gold") (known ? ", it was off by " Round(off, 2) : ", " Round(fit.sum - fit.second, 1) " ahead"))
+            return true
+        }
+        LogRun("Not sure where it is on the map, with " list.Length " lights and " gold.Length " gold" (fit ? ", " fit.hits " fit, " Round(fit.sum - fit.second, 2) " ahead" : ""))
+        ; the same again from another spot. To the furthest light it saw the floor is free, but not the same way twice
+        if known
+            known := false
+        else if tries < 4 {
+            far := 0, turn := 90
+            for v in list.Length ? list : gold {
+                d := Sqrt(v[1] ** 2 + v[2] ** 2), way := MineAngle(v[1], v[2])
+                if d > far and (went = "" or Abs(Mod(way - went + 900, 360) - 180) > 50)
+                    far := d, turn := Mod(way - mineYaw + 36180, 360) - 180
+            }
+            went := mineYaw + turn, MineTurnBy(turn, id), MineGo(id, far ? Max(500, Min(2600, (far - 0.15) * 3100)) : 1400, "w"), MineKeys()
+        }
+    }
+    return false
+}
+
+; Did you turn the camera yourself, or was the mouse moved while the macro turned it? When the lights on the floor still are where
+; they have to be, nothing happened. True when it has to look where it is
+MineMoved() {
+    static since := 0, fine := 0
+    if GetKeyState("RButton", "P")
+        mineCam.off := true, fine := 0
+    fine := mineFits > 1 ? fine + 1 : 0
+    if fine > 3
+        mineCam.off := false
+    if !mineCam.off
+        return since := 0
+    if !since
+        since := A_TickCount
+    return A_TickCount - since > 800 and A_TimeIdleMouse > 300
+}
+
+; Is it somewhere else than it thinks? One or two lights can fit by chance. But in the right place it finds more than half of the
+; lights that have to be there, together with the lines around the gold, and in a wrong one about a fifth. Only what it sees
+; while it walks counts: at a rock the fire and the smoke hide them
+MineAstray() {
+    if mineChecks.Length < 60 or A_TickCount - mineChecks[1][1] > 25000
+        return false
+    due := found := 0
+    for v in mineChecks
+        due += v[2], found += v[3]
+    return due > mineChecks.Length and found < due * 0.3
+}
+
+; One more thing it saw all around. The same one from two directions counts once, the closer look is the better one
+MineAdd(list, x, y, deep, size) {
+    for v in list
+        if (v[1] - x) ** 2 + (v[2] - y) ** 2 < size * size {
+            if deep < v[3]
+                v[1] := x, v[2] := y, v[3] := deep
+            return
+        }
+    list.Push([x, y, deep])
+}
+
+; All the gold of the map and what it knows about it. there: 1 = yes, 0 = no, -1 = it has not looked yet
+MineGolds() {
+    list := []
+    for g in MineAtlas.gold
+        list.Push({ n: A_Index, x: g[1], y: g[2], z: g[3], full: MineAtlas.size[A_Index] / 1000, there: -1, at: 0, gone: 0, empty: 0, burnt: -99999, hits: 0, miss: 0, missAt: 0, skip: 0, tries: 0, field: 0, change: 0, now: 0, sized: 0, color: 0, size: 0, px: 0, py: 0, mx: 0, my: 0, far: 9, turn: 0, bad: [], sight: true, dry: 0, whole: true })
+    return list
+}
+
+; How far it is from everywhere to a place from where the flame gets to this gold
+MineGoldField(m) {
+    f := MineFloor()
+    if m.field and m.change = f.change
+        return m.field
+    ; best with nothing even close to the line between them
+    for part in [1.4, 1, 0.7] {
+        goals := []
+        loop 121 {
+            k := MineSquare(m.x + (Mod(A_Index - 1, 11) - 5) * 0.08, m.y + ((A_Index - 1) // 11 - 5) * 0.08)
+            if !f.list[k]
+                continue
+            at := MineMiddle(k), far := Sqrt((at.x - m.x) ** 2 + (at.y - m.y) ** 2)
+            if far > 0.15 and far < 0.4 and !MineBadSpot(m, at.x, at.y, 0.14) and MineClear(at.x, at.y, m.x, m.y, part)
+                goals.Push(k)
+        }
+        if goals.Length > 3
+            break
+    }
+    m.change := f.change
+    return m.field := MineField(goals)
+}
+
+; The same for a gold that does not melt from here: to a place where nothing is close to the line, and where the camera sees it
+; without turning. 0 = there is none
+MineBetter(m) {
+    f := MineFloor(), a := mineYaw / 57.2958, goals := []
+    loop 121 {
+        k := MineSquare(m.x + (Mod(A_Index - 1, 11) - 5) * 0.08, m.y + ((A_Index - 1) // 11 - 5) * 0.08)
+        if !f.list[k]
+            continue
+        at := MineMiddle(k), dx := m.x - at.x, dy := m.y - at.y, far := Sqrt(dx * dx + dy * dy)
+        if far < 0.16 or far > 0.4 or MineBadSpot(m, at.x, at.y, 0.1) or !MineClear(at.x, at.y, m.x, m.y, 1.3)
+            continue
+        if MineShown(m, at.x, at.y, a)
+            goals.Push(k)
+    }
+    return goals.Length ? MineField(goals) : 0
+}
+
+; Did the flame not get to this gold from there before?
+MineBadSpot(m, x, y, size) {
+    for p in m.bad
+        if (p.x - x) ** 2 + (p.y - y) ** 2 < size * size
+            return true
+    return false
+}
+
+; That is where this gold is in the picture, and how big
+MineGot(m, e, spot, wide) {
+    m.now := m.sized := minePicture, m.at := A_TickCount, m.px := e.x, m.py := e.y, m.size := e.part, m.mx := (e.x - spot.x) / wide, m.my := (e.y - spot.y) / wide
+    ; at the edge of the picture and behind the things you carry a part of it is cut off
+    m.whole := e.low < MineLow(e.x, e.size) and Abs(e.x - 960) + e.size * 1.3 < 830
+}
+
+; How far down the picture goes there: in the middle are the things you carry
+MineLow(x, size) => Abs(x - 960) < 345 + size * 1.3 ? 924 : 1000
+
+; It saw this gold, or it did not see it although it should. One look can be wrong
+MineThere(m, deep, sure := false, seen := true) {
+    now := A_TickCount
+    if seen {
+        m.miss := 0, m.hits += 1
+        ; the color alone can be something else. For one that is gone, and close by, it takes a longer look
+        if m.there != 1 and (sure or m.hits > (m.there or m.far > 0.9 ? 2 : 8)) {
+            if m.there = 0
+                LogRun("Gold " m.n " is back, after " Round((now - m.gone) / 1000) " s at most")
+            m.there := 1
+        }
+        m.at := now
+        return
+    }
+    if mineInWall
+        return
+    m.hits := 0
+    if !m.miss
+        m.missAt := now
+    m.miss += 1
+    if !m.there and m.miss > 2
+        m.empty := now
+    ; since when it is gone it can only guess
+    if m.there and m.miss > (m.far > 1.25 ? 3 : 5) and now - m.missAt > (deep < 1.45 ? 350 : 900)
+        m.there := 0, m.gone := now - (m.at ? Min(25000, (now - m.at) / 2) : deep < 1.45 ? 15000 : 30000)
+}
+
+; Looks at every place where gold can be: is it there right now? Close by the thin black line around it tells that, further away
+; its color. When there are not enough lights on the floor in the picture, the gold shows where it is. When things fit, lights and
+; gold together, that is the proof that it is where it thinks it is. When things are missing, the doubt grows
+MineSee(shot, burning, goal, placed) {
+    global mineX, mineY, mineDoubt, mineLost
+    static seenAt := 0
+    lines := 0
+    now := A_TickCount, fits := firm := mineFits, checks := 0, sx := 0, sy := 0, sum := 0, k := shot.h / 1009, half := shot.w / 2, a := mineYaw / 57.2958
+    seen := [], missing := []
+    ; the number above the press is golden too
+    g := MineTo({ x: MineAtlas.sign.x, y: MineAtlas.sign.y }), sign := MineSpot(g.ahead, g.side, MineAtlas.sign.z), sign.wide := 80 / Max(0.3, MineDeep(g.ahead, MineAtlas.sign.z))
+    ; the light of the fire makes everything around it golden, also for a moment after that
+    hot := burning ? burning : now - mineLit < 1500 ? mineHot : 0
+    for m in mineGold {
+        g := MineTo(m), m.far := g.far, m.turn := g.turn, deep := MineDeep(g.ahead, m.z)
+        if deep < 0.4 or deep > 2.9
+            continue
+        spot := MineSpot(g.ahead, g.side, m.z), wide := 720 / deep
+        if spot.x < 170 or spot.x > 1750 or spot.y < 75 or spot.y > 890
+            continue
+        m.sight := MineSight(mineX, mineY, a, m.x, m.y)
+        if m = burning {
+            if e := MineOre(shot, spot.x + m.mx * wide, spot.y + m.my * wide, wide, 0.09)
+                MineGot(m, e, spot, wide), good := Abs(m.mx) < 0.08 and Abs(m.my) < 0.08, fits += good, firm += good
+            continue
+        }
+        ; behind the flame and in the smoke only the black line shows, when it is there
+        smoke := false
+        if now - mineLit < 1200 {
+            dx := (mineAimX - 960) * 1.2, dy := (mineAimY - 500) * 1.2, t := Max(0, Min(1, ((spot.x - 960) * dx + (spot.y - 500) * dy) / Max(1, dx * dx + dy * dy)))
+            smoke := (spot.x - 960 - t * dx) ** 2 + (spot.y - 500 - t * dy) ** 2 < 130 ** 2
+        }
+        ; it just melted that one, and it is never back before 48 seconds: until then only its line can tell that it is still there.
+        ; And the ones far away change little: every third look is enough
+        fresh := now - m.burnt
+        if fresh < 1200 or (m.far > 1.25 and m != goal and Mod(minePicture + m.n, 3))
+            continue
+        ; how much gold is there? In the shade and behind its own crystal it is quite pale. A small one that grows back only has
+        ; a few of these 225 points. solid = some of them are two by two: the molten gold that flies to the tank is a thin line.
+        ; rich = the ones that really are golden, and not only bright like the tiles at the exit
+        gold := 0, solid := 0, rich := 0, above := 0, low := MineLow(spot.x, 0.105 * wide) * k, cut := Abs(spot.x - sign.x) < sign.wide + 0.1 * wide and Abs(spot.y - sign.y) < sign.wide * 0.4 + 0.1 * wide ? 9 : 0, wx := 0.015 * wide * k, x := half + (spot.x - 960) * k - 8 * wx
+        loop 15 {
+            y := Integer(spot.y * k + (A_Index - 8) * wx), row := y * shot.w
+            ; down there are the things you carry, and they can be golden too
+            if y < 0 or y >= low {
+                cut += 1
+                continue
+            }
+            bits := 0
+            loop 15 {
+                c := NumGet(shot.bits, (row + Integer(x + A_Index * wx)) * 4, "uint"), cr := c >> 16 & 255
+                if cr > 90 and (cg := c >> 8 & 255) < cr * 0.97 and cg > cr * 0.55 and (cb := c & 255) < cr * 0.72
+                    gold += 1, bits |= 1 << A_Index, rich += cr > 110 and cg < cr * 0.92 and cb < cr * 0.55
+            }
+            bits &= bits >> 1, solid += (bits & above) != 0, above := bits
+        }
+        ; the black line only shows when your character is not too far away from it, and even then it does not find it every time
+        e := 0, line := deep < 1.6 and m.far < 1.25 and (m = goal or m.far < 0.6 or gold > 1) and (checks += 1) < 7
+        if line and (e := MineOre(shot, spot.x, spot.y, wide, 0.07)) and e.low > MineLow(e.x, e.size)
+            e := 0, cut := 9
+        if e {
+            MineGot(m, e, spot, wide), seen.Push([m, deep, true]), m.dry := 0
+            ; where it has to stand to see it there
+            p := MineGround(e.x, e.y, m.z), dx := m.x - mineX - p.ahead * Sin(a) - p.side * Cos(a), dy := m.y - mineY - p.ahead * Cos(a) + p.side * Sin(a)
+            if e.ring < 0.05 and m.size > 0.045
+                fits += 1, firm += 1, lines += 1, sx += dx / deep, sy += dy / deep, sum += 1 / deep
+            continue
+        }
+        ; so many looks from close by, and never a line
+        m.dry := m.far > 0.7 ? 0 : m.dry + (line and !smoke)
+        if smoke or cut > 5
+            continue
+        if gold > 3 and solid and rich > 3 and m.dry < 40 and fresh > 44000 and !(hot and (hot.x - m.x) ** 2 + (hot.y - m.y) ** 2 < 0.12)
+            ; gold where it should be: that speaks for the place too, but not as much as a line or a light
+            m.color := minePicture, seen.Push([m, deep, false]), fits += gold > 17 and deep < 2.2 ? 0.5 : 0
+        else if (gold < 2 or m.dry > 39) and m.sight and !MineHidden(m.x, m.y)
+            missing.Push([m, deep])
+    }
+    ; that only counts when it really is where it thinks it is. With something right behind your character the camera jumps close
+    ; to it, and then everything is somewhere else in the picture
+    if firm >= 1 or (!mineInWall and !mineDue and now - mineSure < 2500 and now - mineHop > 900) {
+        for v in seen
+            MineThere(v*)
+        for v in missing
+            MineThere(v[1], v[2], false, false)
+    }
+    if mineInWall {
+        seenAt := now
+        return
+    }
+    if !mineBurn and now - mineHop > 900 {
+        mineChecks.Push([now, mineDue, Min(mineFits, mineDue) + lines])
+        if mineChecks.Length > 60
+            mineChecks.RemoveAt(1)
+    }
+    if fits >= 2
+        mineDoubt := 0
+    else if fits >= 1 or mineDue > 1
+        mineDoubt := Max(0, mineDoubt + Min(200, now - seenAt) * (fits >= 1 ? -2 : 1))
+    ; the gold can be the proof too, when the lights are behind something
+    if fits >= 2
+        mineLost := Min(mineLost, 7)
+    seenAt := now
+    if (!placed or mineFits < 3) and sum and A_TickCount - mineHop > 900
+        mineX += sx / sum * 0.4, mineY += sy / sum * 0.4
+}
+
+; Would the camera be inside a wall, when it stands here and looks that way (in radians)? Then the picture jumps close to your
+; character. The higher the number the worse
+MineRoom(x, y, a) {
+    f := MineFloor()
+    for far in [0.71, 0.83, 1]
+        if f.walls[MineSquare(x - far * Sin(a), y - far * Cos(a))]
+            return A_Index < 3 ? 6 : 0.4
+    return 0
+}
+
+; The way from here by such a field, as places on the map
+MineTrack(field, most := 60) {
+    n := MineFloor().wide, k := MineSquare(mineX, mineY), list := []
+    loop most {
+        best := field[k], to := 0
+        for d in [n, -n, 1, -1, n + 1, n - 1, 1 - n, -n - 1]
+            if k + d > 0 and k + d <= field.Length and field[k + d] < best
+                best := field[k + d], to := k + d
+        if !to
+            break
+        list.Push(MineMiddle(k := to))
+        if !best
+            break
+    }
+    return list
+}
+
+; Is this gold well inside the picture when it stands there and looks that way (in radians), with nothing in front of it?
+MineShown(m, x, y, a) {
+    dx := m.x - x, dy := m.y - y, spot := MineSpot(dx * Sin(a) + dy * Cos(a), dx * Cos(a) - dy * Sin(a), m.z)
+    return spot.x > 280 and spot.x < 1640 and spot.y > 130 and spot.y < 860 and MineSight(x, y, a, m.x, m.y)
+}
+
+; Turns the camera only when it has to: when it would be inside a wall where it walks to, or with something between it and the
+; gold. While something burns that can wait, and it never turns that out of the picture
+MineCamera(track, m, id, burning := 0) {
+    static at := 0
+    if A_TickCount - at < 700 or (burning and MineRoom(mineX, mineY, mineYaw / 57.2958) < 5)
+        return false
+    n := Min(14, track.Length), to := n ? track[n] : { x: mineX, y: mineY }, ends := n = track.Length and m, best := 0, least := 99
+    for turn in [0, 30, -30, 60, -60, 90, -90, 120, -120, 150, -150, 180] {
+        a := (mineYaw + turn) / 57.2958, cost := Abs(turn) / 60 + MineRoom(to.x, to.y, a) + MineRoom(mineX, mineY, a) * 0.8
+        if ends {
+            if !MineSight(to.x, to.y, a, m.x, m.y)
+                cost += 3
+            if (m.x - to.x) * Sin(a) + (m.y - to.y) * Cos(a) < -0.42
+                cost += 2.5
+        }
+        if !turn and cost < 2.4
+            return false
+        if burning and turn and !MineShown(burning, mineX, mineY, a)
+            cost += 20
+        if cost < least
+            least := cost, best := turn
+    }
+    if !best
+        return false
+    MineSteps(), MineTurnBy(best, id), at := A_TickCount
+    return true
+}
+
+; Does the flame still get to this gold after a step that way, and does the camera still see it?
+MineKeeps(m, n) {
+    a := (mineYaw + n * 45) / 57.2958, x := mineX + Sin(a) * 0.06, y := mineY + Cos(a) * 0.06, dx := m.x - x, dy := m.y - y, far := Sqrt(dx * dx + dy * dy)
+    if (far > 0.45 and far > m.far) or (far < 0.17 and far < m.far) or !MineClear(x, y, m.x, m.y)
+        return false
+    a := mineYaw / 57.2958, spot := MineSpot(dx * Sin(a) + dy * Cos(a), dx * Cos(a) - dy * Sin(a), m.z)
+    if m.sight and !MineSight(x, y, a, m.x, m.y)
+        return false
+    return spot.x > 280 and spot.x < 1640 and spot.y > 130 and spot.y < 860
+}
+
+; Walks on by such a field, in one of the eight directions, without turning the camera. When it does not get any further it jumps,
+; and after that it goes around what stands there. step = what it remembers of this way, burning = the gold that still burns.
+; Gives how far it still is, or -1 when there is no way
+MineStep(step, field, shot, id, burning := 0) {
+    global mineHop
+    static bumps := 0, bumpX := 0, bumpY := 0
+    now := A_TickCount, left := MineLeft(field, mineX, mineY)
+    ; it did something else in between: standing still then does not mean that something is in the way
+    if now - step.used > 300
+        step.way := -1, step.best := 1e9
+    step.used := now
+    if left > 90000 {
+        MineSteps()
+        return -1
+    }
+    to := left < 3 ? -1 : MineHeading(field, step.way)
+    if to >= 0 and burning and !MineKeeps(burning, to) {
+        other := -1
+        for side in [1, -1, 2, -2] {
+            n := Mod(to + side + 8, 8), a := (mineYaw + n * 45) / 57.2958, x := mineX + Sin(a) * 0.09, y := mineY + Cos(a) * 0.09
+            if MineKeeps(burning, n) and MineOpen(x, y) and MineLeft(field, x, y) < left - 3 {
+                other := n
+                break
+            }
+        }
+        to := other
+    }
+    if to < 0 {
+        MineWalked(), MineSteps(), step.way := -1, step.at := now, MineStands(0, true)
+        return left * 0.008
+    }
+    if step.way < 0
+        MineStands(0, true), step.at := now
+    MineWalked(), stands := MineStands(shot), step.way := to, MineSteps(MineWays[to + 1]*)
+    if left < step.best - 3 {
+        step.best := left, step.at := now
+        if now - mineHop > 900
+            step.hops := 0
+    } else if now - step.at > 700 or stands > 1 {
+        a := (mineYaw + to * 45) / 57.2958
+        if !step.hops {
+            LogRun("Something is in the way. Jumping over it, at " Round(mineX, 2) "," Round(mineY, 2))
+            step.hops := 1, mineHop := now, MineTap("Space", id, 70), step.at := now + 250
+        } else {
+            LogRun("Something is there that is not on the map. Going around it, at " Round(mineX + Sin(a) * 0.09, 2) "," Round(mineY + Cos(a) * 0.09, 2))
+            MineShut(mineX + Sin(a) * 0.09, mineY + Cos(a) * 0.09), step.hops := 0, step.best := 1e9, step.at := now
+            ; three times in the same corner: then it goes somewhere else
+            bumps := (mineX - bumpX) ** 2 + (mineY - bumpY) ** 2 < 0.09 ? bumps + 1 : 1, bumpX := mineX, bumpY := mineY
+            if bumps > 2 {
+                bumps := 0
+                return -1
+            }
+        }
+        MineStands(0, true)
+    }
+    return left * 0.008
+}
+
+; How long it stands still although it walks, in looks of 0.2 seconds. What it thought it walked in that time did not happen
+MineStands(shot, reset := false) {
+    global mineX, mineY, mineWentX, mineWentY
+    static old := [], same := 0, at := 0
+    if reset {
+        old := [], same := 0, at := A_TickCount, mineWentX := mineWentY := 0
+        return 0
+    }
+    if A_TickCount - at < 200
+        return same
+    at := A_TickCount, now := [], diff := 0
+    loop 14 {
+        x := 260 + A_Index * 95
+        loop 11 {
+            y := 100 + A_Index * 65
+            ; not your character and the flame in the middle
+            if Abs(x - 960) < 230 and y > 200 and y < 800
+                continue
+            c := MinePixel(shot, x, y), now.Push(c)
+            if old.Length >= now.Length {
+                o := old[now.Length]
+                diff += Abs((c >> 16 & 255) - (o >> 16 & 255)) + Abs((c >> 8 & 255) - (o >> 8 & 255)) + Abs((c & 255) - (o & 255)) > 9
+            }
+        }
+    }
+    same := old.Length and diff < now.Length * 0.2 ? same + 1 : 0
+    if same
+        mineX -= mineWentX, mineY -= mineWentY
+    old := now, mineWentX := mineWentY := 0
+    return same
+}
+
+MineNewStep(way := -1) => { way: way, best: 1e9, at: A_TickCount, used: A_TickCount, hops: 0 }
+
+; How far it is from one gold to another
+MineApart(m, q) {
+    static known := Map()
+    k := m.n * 100 + q.n
+    if !known.Has(k)
+        known[k] := MineLeft(q.field, m.x, m.y)
+    return known[k]
+}
+
+; Fills the tank by the map: it always knows where it is, which gold is there and how to get around what stands in the way. The
+; flame burns what is in reach, and meanwhile it already walks on to the next one. True when the tank is full, false when it does
+; not know any more where it is
+MineByMap(id, early := true) {
+    global mineBurn := 0, mineIn := [], mineOut := "", mineAway := false, mineWalk := A_TickCount, mineSpeed := 0.32, mineGold, mineEmpty
+    goal := 0, burn := 0, last := -1, gainAt := A_TickCount, melted := 0, step := MineNewStep(), hereAt := 0, goalAt := 0, darkAt := 0, waits := false, circle := 1, flying := [], astray := false
+    if !mineGold.Length
+        mineGold := MineGolds()
+    MineReopen()
+    for m in mineGold
+        m.tries := 0, m.skip := 0, MineGoldField(m)
+    try {
+        loop {
+            shot := MineLook(id), tank := MineTank(shot)
+            if MineFull(shot)
+                return true
+            ; the mine closes in half a minute: what is in the tank now would be lost
+            if MineClosing(shot) and tank > 0.1 and mineEmpty = 0.5 {
+                mineEmpty := 0.02
+                return true
+            }
+            ; what it melted is in the tank about 4 seconds later. When that fills it, it is on its way to the press already
+            while flying.Length and A_TickCount - flying[1] > 4200
+                flying.RemoveAt(1)
+            if early and tank > 0.8 and tank + flying.Length * 0.0395 >= 1
+                return true
+            if tank > last + 0.01 or (tank >= 0 and tank < last)
+                last := tank, gainAt := A_TickCount, melted := 0
+            if mineGainAt > gainAt
+                gainAt := mineGainAt, melted := 0
+            ; it looks full and nothing comes in any more
+            if A_TickCount - gainAt > 40000 and tank >= 0.98
+                return true
+            ; it melts and melts, and nothing comes in: then it is not where it thinks it is
+            if melted > 4 and A_TickCount - gainAt > 12000 and tank < 0.98 {
+                LogRun("No gold comes in here. Looking where it is")
+                return false
+            }
+            if !burn
+                MineEquip(shot, id)
+            if !burn and ((moved := MineMoved()) or (astray := MineAstray()) or mineDoubt > 6000) {
+                LogRun(moved ? "The camera was moved. Looking where it is" : "Not sure any more where it is on the map. Looking around")
+                if !MineWhere(id, !moved, astray)
+                    return false
+                goal := 0, step := MineNewStep()
+                continue
+            }
+            if mineOut != ""
+                mineOut := "", goal := 0
+            placed := MinePlace(shot), MineSee(shot, burn ? burn.rock : 0, goal, placed)
+            if burn
+                Burning()
+            if !burn
+                Near()
+            if !burn
+                MineFlame(false)
+            Walk()
+            Pause2(10, id)
+        }
+    } finally
+        MineKeys(), mineBurn := 0
+
+    ; Is there gold in reach of the flame, with nothing in between? What is left of one that burned already comes first
+    Near() {
+        first := 0, least := 5
+        ; it was there a moment ago and it is in reach, but ice or a fence is in front of it. The flame gets over that
+        dark := goal and goal.there = 1 and goal.far < 0.42 and goal.now != minePicture and goal.color != minePicture and !mineInWall and MineClear(mineX, mineY, goal.x, goal.y)
+        darkAt := !dark ? 0 : darkAt ? darkAt : A_TickCount
+        for m in mineGold {
+            if (m.now != minePicture and !(m.there = 1 and m.color = minePicture) and !(m = goal and darkAt and A_TickCount - darkAt > 400)) or A_TickCount < m.skip or m.far > (m.tries ? 0.41 : 0.48)
+                continue
+            if m.now != minePicture
+                g := MineTo(m), spot := MineSpot(g.ahead, g.side, m.z), m.px := spot.x, m.py := spot.y
+            if m.px < 260 or m.px > 1660 or m.py < 130 or m.py > 880 or !MineClear(mineX, mineY, m.x, m.y, 0.75) or MineBadSpot(m, mineX, mineY, 0.1)
+                continue
+            cost := m.far - (m.size and m.size < 0.045 ? 1 : 0) - (m = goal ? 0.2 : 0) + (MineClear(mineX, mineY, m.x, m.y, 1.2) ? 0 : 0.25) + (m.sight ? 0 : m = goal and hereAt and A_TickCount - hereAt > 900 ? 0.5 : 9)
+            if cost < least
+                least := cost, first := m
+        }
+        if first
+            Start(first)
+    }
+
+    Start(m) {
+        global mineBurn := m, mineHot := m
+        burn := { rock: m, from: A_TickCount, walked: 0, step: A_TickCount, seen: A_TickCount, first: 0, best: 0, bestAt: A_TickCount, sizedAt: A_TickCount, x: mineX, y: mineY, eyes: 0, gone: 0, closer: false, back: false, field: 0, way: 0, hereAt: 0, why: "" }
+        if m.sized != minePicture
+            m.size := 0
+        LogRun((m.size and m.size < 0.045 ? "Melting the rest of a rock" : "Melting") ", distance " Round(m.far, 2) ", at " Round(m.px) "," Round(m.py) ", size " Round(m.size * 1000) ", gold " m.n)
+        Aim()
+    }
+
+    ; Points the flame at the middle of the rock that burns, or at where it has to be
+    Aim() {
+        rock := burn.rock, g := MineTo(rock), spot := MineSpot(g.ahead, g.side, rock.z)
+        if rock.now = minePicture
+            spot := { x: rock.px, y: rock.py }
+        MineFlame(true, shot, spot.x, spot.y)
+    }
+
+    ; It looks at the rock that burns. It gets smaller evenly, in 1.8 seconds from all of it to 40 percent, and then it breaks. So it
+    ; always knows how long the flame still has to stay on it, also when the smoke hides it for a moment. When it does not get
+    ; smaller, the flame does not get there: back to where it did, or to a better place
+    Burning() {
+        rock := burn.rock, now := A_TickCount, time := now - burn.from, full := Max(rock.full, burn.first * 0.9)
+        ; when a part of it is cut off that only shows that it is still there
+        if rock.now = minePicture and !rock.whole
+            burn.gone := 0, burn.seen := now
+        ; what looks a lot smaller than it can be by now is something else
+        else if rock.now = minePicture and (!burn.first or rock.size > burn.first - full * (time / 3000 + 0.2)) {
+            burn.gone := 0, burn.seen := burn.sizedAt := now, burn.eyes += 1
+            if !burn.first
+                burn.first := rock.size
+            if !burn.best or rock.size < burn.best * 0.96
+                burn.best := rock.size, burn.bestAt := now, burn.x := mineX, burn.y := mineY
+        } else
+            burn.gone += 1
+        if burn.gone > 2 and now - burn.seen > 200 {
+            burn.closer := burn.back := false
+            ; so long it still takes from the size it had when it saw it last
+            left := burn.eyes ? (burn.best / full - 0.42) * 3000 : 2200
+            if now - burn.sizedAt > Max(200, left + 150)
+                return Broken(left < 450)
+            Aim()
+            return
+        }
+        slow := now - burn.bestAt
+        if burn.hereAt ? now - burn.hereAt > 900 and slow > 900 : slow > (burn.field ? 2500 : rock.far < 0.3 ? 1500 : 2300) or time > 5500 {
+            if !burn.field
+                Bad()
+            return Missed("The flame does not get to it", 4000)
+        }
+        ; it does not get smaller any more: back to where it did, or to a better place
+        burn.back := slow > (burn.best < burn.first * 0.95 ? 450 : 1000) and !burn.field and (mineX - burn.x) ** 2 + (mineY - burn.y) ** 2 > 0.002
+        burn.closer := slow > 700 and !burn.back
+        if burn.closer and !burn.way
+            Bad(), burn.field := MineBetter(rock), burn.way := MineNewStep()
+        Aim()
+    }
+
+    ; From here it did not melt: the next time from another side
+    Bad() {
+        rock := burn.rock, rock.bad.Push({ x: mineX, y: mineY }), rock.field := 0
+        if rock.bad.Length > 4
+            rock.bad.RemoveAt(1)
+    }
+
+    ; sure = it saw it until the end. Otherwise it looks at that place again soon
+    Broken(sure) {
+        global mineBurn := 0
+        rock := burn.rock, melted += 1, flying.Push(A_TickCount)
+        LogRun("Broken after " Round((A_TickCount - burn.from) / 1000, 1) " s, size " Round(burn.first * 1000) " to " Round(burn.best * 1000) ", walked on for " Round(burn.walked / 1000, 1) " s" (burn.why = "" ? "" : ", " burn.why) (sure ? "" : ", but it did not see the end"))
+        rock.there := 0, rock.gone := A_TickCount, rock.burnt := sure ? A_TickCount : A_TickCount - 42500, rock.hits := rock.miss := rock.size := 0, rock.tries := burn.eyes ? 0 : rock.tries + 1, rock.mx := rock.my := 0
+        ; it never saw it at all: not the same again and again
+        if rock.tries > 1
+            rock.skip := A_TickCount + 25000
+        burn := 0
+    }
+
+    Missed(why, ms) {
+        global mineBurn := 0
+        rock := burn.rock
+        LogRun(why ". Going on. After " Round((A_TickCount - burn.from) / 1000, 1) " s, size " Round(burn.first * 1000) " to " Round(burn.best * 1000) ", distance " Round(MineTo(rock).far, 2) ", gold " rock.n)
+        burn := 0, rock.tries += 1, rock.skip := A_TickCount + (rock.tries < 2 ? ms : 30000 * Min(2, rock.tries - 1)), rock.mx := rock.my := 0
+    }
+
+    ; The next gold: one close by, and of those the one that gets it the most gold in the next 40 seconds when it goes on from there
+    ; round the mine, in one direction or the other. In that round it is never far from one to the next. What it melted is back
+    ; after 48 to 100 seconds, so it does not wait for that when there is more
+    Choose() {
+        now := A_TickCount, all := mineGold.Length, pick := 0, turned := 1
+        for least in [0.35, 0.01] {
+            best := 1e9
+            for m in mineGold {
+                if (burn and m = burn.rock) or now < m.skip
+                    continue
+                left := MineLeft(m.field ? m.field : MineGoldField(m), mineX, mineY), i := A_Index
+                if left > 90000 or (chance := Back(m, left * 0.025)) < least
+                    continue
+                for dir in [1, -1] {
+                    time := Max(burn ? 0.8 : 0, left * 0.025) + 2 * chance, count := part := chance, k := i, at := m
+                    loop all - 1 {
+                        if time > 40
+                            break
+                        k := Mod(k + dir + all - 1, all) + 1, q := mineGold[k]
+                        if (burn and q = burn.rock) or now < q.skip or !q.field
+                            continue
+                        go := Max(2.05 * part, MineApart(at, q) * 0.025 + 0.4 * part), more := Back(q, time + go)
+                        if more < 0.35
+                            continue
+                        time += go, at := q, count += more, part := more
+                    }
+                    ; the seconds for every gold, and what is far away has to be a lot better
+                    cost := Max(time, 12) / count * 8 + left * 0.08 - (dir = circle ? 1 : 0) - (m = goal ? 1 : 0)
+                    if cost < best
+                        best := cost, pick := m, turned := dir
+                }
+            }
+            if pick
+                break
+        }
+        if !pick
+            return
+        goalAt := now, circle := turned
+        if pick = goal
+            return
+        goal := pick, step := MineNewStep(step.way), hereAt := darkAt := 0, waits := goal.there = 0
+        LogRun("Going to gold " goal.n ", " Round(MineLeft(goal.field, mineX, mineY) * 0.008, 2) " to walk" (goal.there = 1 ? "" : goal.there ? ", not seen yet" : ", melted " Round((now - goal.gone) / 1000) " s ago"))
+    }
+
+    ; How likely this gold is there in so many seconds. When it saw a moment ago that it is not there yet, that counts too
+    Back(m, seconds) {
+        if m.there
+            return m.there = 1 ? 1 : 0.9
+        was := Regrown((m.empty - m.gone) / 1000)
+        return Max(0, (Regrown((A_TickCount - m.gone) / 1000 + seconds) - was) / (1 - was))
+    }
+
+    ; Most of them are back after 48 to 60 seconds, some only after 100
+    Regrown(t) => t < 48 ? 0 : t < 60 ? (t - 48) * 0.055 : t < 95 ? 0.66 + (t - 60) * 0.004 : Min(0.95, 0.8 + (t - 95) * 0.015)
+
+    Walk() {
+        now := A_TickCount, since := now - (burn ? burn.step : now)
+        if burn
+            burn.step := now
+        ; what it went to is gone, or it burns already: then the next one
+        if goal and (now < goal.skip or (burn and goal = burn.rock) or (goal.there = 0 and !waits))
+            goal := 0
+        if goal and goal.there
+            waits := false
+        ; it waits for gold to come back: maybe there is something better by now
+        if !goal or (waits and now - goalAt > 2000)
+            Choose()
+        if burn and (burn.closer or burn.back) {
+            burn.why := burn.back ? "back" : burn.field ? "from a better place" : "closer"
+            if burn.back
+                MineWalked(), MineSteps(MineTowards(Mod(MineAngle(burn.x - mineX, burn.y - mineY) - mineYaw + 36180, 360) - 180)*)
+            else if burn.field {
+                rest := MineStep(burn.way, burn.field, shot, id)
+                if rest < 0
+                    burn.field := 0
+                else if rest < 0.03 and !burn.hereAt
+                    burn.hereAt := now
+            } else if burn.rock.far > 0.24
+                MineWalked(), MineSteps(MineTowards(burn.rock.turn)*)
+            else
+                MineSteps()
+            step.at := now, step.best := 1e9, MineShowWay([], 0, burn.rock)
+            return
+        }
+        if !goal {
+            MineSteps(), MineShowWay([], 0, burn ? burn.rock : 0)
+            return
+        }
+        field := MineGoldField(goal), track := MineTrack(field)
+        if MineCamera(track, goal, id, burn ? burn.rock : 0)
+            step.way := -1
+        rest := MineStep(step, field, shot, id, burn ? burn.rock : 0)
+        MineShowWay(track, goal, burn ? burn.rock : 0)
+        if burn {
+            if step.way >= 0
+                burn.walked += since
+            else
+                burn.why := rest < 0.03 ? "close" : "reach"
+            return
+        }
+        if rest < 0 {
+            LogRun("No way to gold " goal.n ". Going to other gold")
+            goal.skip := now + 40000, goal := 0
+            return
+        }
+        if rest > 0.03 {
+            hereAt := 0
+            return
+        }
+        ; it is there. When nothing burns now, the gold is not there, or not where it should be
+        if !hereAt
+            hereAt := now
+        if goal.there and now - hereAt > 1800 {
+            LogRun("At gold " goal.n ", but it does not burn. Going to other gold")
+            goal.tries += 1, goal.skip := now + 15000 * goal.tries, goal := 0
+        }
+    }
+}
+
+; Advanced mode: the way it walks, drawn on the floor, and the gold that burns or that comes next
+MineShowWay(track, m, burning) {
+    if !advBox.Value
+        return
+    list := [], x := 960, y := 516
+    loop Min(9, Ceil(track.Length / 3)) {
+        p := track[Min(track.Length, A_Index * 3)], g := MineTo(p)
+        if g.ahead < -0.6 or g.ahead > 3
+            break
+        spot := MineSpot(g.ahead, g.side)
+        list.Push(["line", x * 1.333, y * 1.357, spot.x * 1.333, spot.y * 1.357, "", 0xFFC24D]), x := spot.x, y := spot.y
+        if x < 0 or x > 1920 or y < 0 or y > 1009
+            break
+    }
+    if m {
+        g := MineTo(m), spot := MineSpot(Max(-0.5, g.ahead), g.side, m.z)
+        list.Push(["ring", spot.x * 1.333, spot.y * 1.357, 24, 0, "Next", 0xFFC24D])
+    }
+    if burning {
+        g := MineTo(burning), spot := burning.now = minePicture ? { x: burning.px, y: burning.py } : MineSpot(g.ahead, g.side, burning.z)
+        list.Push(["ring", spot.x * 1.333, spot.y * 1.357, 32, 0, "Melting", 0xFF8A3D])
+    }
+    Esp("goal", 400, list)
+}
+
+; Does the mine close in half a minute, with enough time left to walk to the press and use it? That takes up to 15 seconds
+MineClosing(shot) => (redAt := MineLastMinute(shot)) and A_TickCount - redAt > 28000 and A_TickCount - redAt < 43000
+
+; Since when is ENDS IN at the top red? It gets that with 59 seconds left. 0 when it is not
+MineLastMinute(shot) {
+    static redAt := 0, seenAt := 0, looks := 0, lookAt := 0
+    if A_TickCount - lookAt > 200 {
+        lookAt := A_TickCount
+        if MineRed(shot) {
+            looks += 1, seenAt := A_TickCount
+            if looks = 4
+                redAt := A_TickCount
+        } else if A_TickCount - seenAt > 5000
+            looks := redAt := 0
+    }
+    return redAt
+}
+
+; Is this the main game? There half of the picture is bright green grass, and on the way there it is all white
+MineHome(shot) {
+    grass := white := 0
+    loop 20 {
+        y := 130 + A_Index * 40
+        loop 40 {
+            c := MinePixel(shot, 60 + A_Index * 44, y), r := c >> 16 & 255, g := c >> 8 & 255, b := c & 255
+            grass += g > 130 and r < g * 0.5 and b < g * 0.5, white += r > 245 and g > 245 and b > 245
+        }
+    }
+    return grass > 90 or white > 700
+}
+
+; Is there a red time in the picture, with the words above it?
+MineRed(shot) {
+    red := words := dark := 0
+    loop 22 {
+        y := 54 + A_Index * 2
+        loop 44 {
+            c := MinePixel(shot, 1411 + A_Index * 2, y), r := c >> 16 & 255, g := c >> 8 & 255, b := c & 255
+            red += r > 190 and g > 50 and g < 115 and Abs(g - b) < 25, dark += r < 22 and g < 22 and b < 22
+        }
+    }
+    if red < 90 or red > 420 or dark < 60
+        return false
+    loop 14 {
+        y := 14 + A_Index
+        loop 35 {
+            c := MinePixel(shot, 1424 + A_Index * 2, y), r := c >> 16 & 255, b := c & 255
+            words += r > 150 and Abs(r - b) < 30
+        }
+    }
+    return words > 60 and words < 330
+}
+
+; How far it is from everywhere to the front of the press
+MinePressField() {
+    static field := 0, change := 0
+    f := MineFloor(), to := MineAtlas.press
+    if field and change = f.change
+        return field
+    goals := []
+    loop 25 {
+        k := MineSquare(to.x + (Mod(A_Index - 1, 5) - 2) * 0.08, to.y + ((A_Index - 1) // 5 - 2) * 0.08), at := MineMiddle(k)
+        if f.list[k] and (at.x - to.x) ** 2 + (at.y - to.y) ** 2 < 0.0049
+            goals.Push(k)
+    }
+    change := f.change
+    return field := MineField(goals)
+}
+
+; Walks to the front of the press by the map. True when it says COLLECT there, or when it stands right in front of it, and
+; "more" when the tank is not full yet
+MineToPress(id) {
+    to := MineAtlas.press, step := MineNewStep(), from := A_TickCount, turned := astray := false, hereAt := closer := 0
+    LogRun(mineEmpty = 0.5 ? "The tank is full. Walking to the press" : "The mine closes soon. Pressing what is in the tank")
+    try {
+        while A_TickCount - from < 50000 {
+            shot := MineLook(id), tank := MineTank(shot)
+            ; it is empty already
+            if tank >= 0 and tank < mineEmpty
+                return true
+            if MineMoved() or (astray := MineAstray()) or mineDoubt > 6000 {
+                if !MineWhere(id, true, astray)
+                    return false
+                step := MineNewStep(), turned := false
+                continue
+            }
+            placed := MinePlace(shot), MineSee(shot, 0, 0, placed)
+            field := MinePressField(), track := MineTrack(field), rest := MineLeft(field, mineX, mineY) * 0.008
+            ; close to it the camera looks at it from the side where it says COLLECT
+            if rest < 0.7 and !turned {
+                turned := true, turn := Mod(to.yaw - mineYaw + 36180, 360) - 180
+                if Abs(turn) > 12 {
+                    MineSteps(), MineTurnBy(turn, id), step.way := -1
+                    continue
+                }
+            }
+            if rest < 0.35 and MinePrompt(shot, MineRoof(shot)) {
+                LogRun("At the press, after " Round((A_TickCount - from) / 1000, 1) " s")
+                return true
+            }
+            if !turned and MineCamera(track, 0, id)
+                step.way := -1
+            left := MineStep(step, field, shot, id), MineShowWay(track, 0, 0)
+            if left < 0
+                return false
+            if left > 0.03
+                hereAt := 0
+            else if !hereAt
+                hereAt := A_TickCount
+            else if A_TickCount - hereAt > 700 and closer < 3 {
+                ; a bit closer to it, then it says it
+                closer += 1, g := MineTo(MineAtlas.sign), MineWalked(), MineSteps(MineTowards(g.turn)*), Pause2(130, id), MineWalked(), MineSteps(), Pause2(250, id)
+                shot := MineLook(id)
+                if MinePrompt(shot, MineRoof(shot)) {
+                    LogRun("At the press, one step closer, after " Round((A_TickCount - from) / 1000, 1) " s")
+                    return true
+                }
+            } else if A_TickCount - hereAt > 1500 {
+                ; the last gold is still on its way, or it was not enough
+                if tank >= 0 and tank < 0.9 and mineEmpty = 0.5 {
+                    if A_TickCount - hereAt < 3500 and A_TickCount - mineGainAt < 2000
+                        continue
+                    LogRun("In front of the press, but the tank is not full yet. Melting some more")
+                    return "more"
+                }
+                LogRun("In front of the press, but it does not say COLLECT")
+                return true
+            }
+            Pause2(10, id)
+        }
+    } finally
+        MineKeys()
+    return false
+}
+
+; Looks all around, so that it knows all the gold from the start
+MineScan(id) {
+    MineKeys(), MineLevel(id)
+    loop 4 {
+        loop 2
+            MineLearn(MineLook(id), id), Pause2(20, id)
+        close := 0
+        for m in mineMap
+            close += m.now = minePicture and m.high < 1 and MineInView(MineTo(m))
+        if close > 1
+            break
+        if A_Index < 4
+            MineTurnBy(90, id), Pause2(40, id)
+    }
+}
+
+; Fills the tank. All the time it does two things at once, like a player: the flame burns at a rock in reach, and it already
+; turns and walks to the next one meanwhile, as far as the flame still reaches. True when the tank is full
+MineFill(id, most := 0) {
+    global mineBurn := 0, mineIn := [], mineOut := "", mineAway, mineSpeed, mineBad, mineWalls, mineMap := [], mineX := 0, mineY := 0, mineWalk := A_TickCount
+    fillAt := A_TickCount, last := -1, gainAt := A_TickCount, none := 0, stuckAt := 0, lostTimes := 0, blocked := 0, waits := 0, sureAt := 0, meltAt := 0, dry := [], around := 0
+    mineBad := [], mineWalls := [], goalRock := 0, goalBest := 0, goalAt := 0, backAt := 0, goldAt := A_TickCount, side := "d", leftAt := 0, again := 0, noYaw := 0, noUntil := 0, burn := 0, left := 0, good := { x: 0, y: 0 }, loose := false, pastSide := 1
+    global minePlan := []
+    global mineZone := mineAway ? { x: 0, y: 0, size: 4.4, over: A_TickCount + 150000 } : 0
+    if mineAway {
+        ; it just used the press: turn around and out into the open, away from the ledges next to it
+        mineAway := false, noYaw := mineYaw, noUntil := A_TickCount + 12000, backAt := A_TickCount
+        MineTurnBy(180, id), MineGo(id, 1800, "w")
+        loop 2
+            MineLearn(MineLook(id), id), Pause2(20, id)
+        good := { x: mineX, y: mineY }
+    } else
+        MineScan(id)
+    try {
+        loop {
+            shot := MineLook(id), tank := MineTank(shot)
+            if !burn
+                MineEquip(shot, id)
+            if GetKeyState("RButton", "P")
+                mineCam.off := true
+            if !burn and mineCam.off and A_TickCount - mineCam.at > 6000 and A_TimeIdleMouse > 300 {
+                LogRun("The camera was moved. Setting it again")
+                MineKeys(), MineLevel(id)
+                mineMap := [], minePlan := [], goalRock := 0, gainAt := Max(gainAt, A_TickCount - 3000)
+                loop 2
+                    MineLearn(MineLook(id), id), Pause2(20, id)
+                continue
+            }
+            if mineOut != "" {
+                noYaw := mineOut, noUntil := A_TickCount + 20000, mineOut := "", goalRock := 0, burn := mineBurn := 0
+                continue
+            }
+            if MineFull(shot)
+                return true
+            if most and !burn and A_TickCount - fillAt > most
+                return "again"
+            if tank > last + 0.01 or (tank >= 0 and tank < last)
+                last := tank, gainAt := A_TickCount
+            if mineGainAt > gainAt
+                gainAt := goldAt := mineGainAt, around := 0
+            ; only a real rise of the tank says that a place is good. A few litres can still come in from before
+            while dry.Length and (tank > dry[1].tank + 0.015 or tank >= 0 and tank < dry[1].tank - 0.05 or A_TickCount - dry[1].at > 25000 or (mineX - dry[1].x) ** 2 + (mineY - dry[1].y) ** 2 > 4)
+                dry.RemoveAt(1)
+            if (moved := MineLearn(shot, id)) >= 0
+                blocked := moved < 0.35 ? blocked + 1 : 0, sureAt := A_TickCount
+            ; it stands against something: stay here until this rock is done
+            if burn and moved >= 0 and moved < 0.5
+                burn.stay := true
+            ; it looks full and nothing comes in any more
+            if A_TickCount - gainAt > 40000 and tank >= 0.98
+                return true
+            ; the gold takes about 3 seconds to get to the tank, so it only gives up on a place after that
+            if !burn and tank < 0.98 and ((dry.Length > 1 or (dry.Length and around)) and A_TickCount - dry[1].at > 2400 and A_TickCount - meltAt > 4500 and (around or Stands()) or around > 1 or A_TickCount - gainAt > 14000) {
+                Leave()
+                continue
+            }
+            if !burn and tank < 0.98 and A_TickCount - gainAt > 4500 and MineDark() >= 60 {
+                Climb()
+                continue
+            }
+            if burn
+                Burning(shot, tank)
+            ; whatever the reason is: it never just stands there
+            if burn
+                MineStill(shot, true)
+            else if MineStill(shot) > 2000 {
+                Wake()
+                continue
+            }
+            for q in dry
+                if q.rock.now = minePicture and !q.rock.small and A_TickCount - q.at > 250
+                    q.stands += 1
+            rocks := [], near := []
+            for m in mineMap
+                ; what it just melted only counts when it is really still there
+                if (m.seen > 3 or (m.seen > 1 and A_TickCount - m.at < 1500) or none or (minePlan.Length and m = minePlan[1])) and A_TickCount > m.skip and !(m.done and m.now != minePicture) and !(burn and m = burn.rock) and !Bad(m)
+                    rocks.Push(MineTo(m))
+            ; in reach and in the picture. It aims at the gold itself, so only at what it sees right now
+            for q in rocks
+                if q.rock.now = minePicture and q.far <= (q.rock.tries ? 0.38 : MineReach * 1.02) and q.rock.px > 260 and q.rock.px < 1660 and q.rock.py > 130 and q.rock.py < 880
+                    near.Push(q)
+            if near.Length {
+                none := 0
+                if !burn {
+                    ; what is left of one that burned already comes first, then the one it was going to, then the closest
+                    first := near[1], least := 9
+                    for q in near
+                        if (cost := q.far - (q.rock.size and q.rock.size < 0.045 ? 1 : 0) - (minePlan.Length and q.rock = minePlan[1] ? 0.5 : 0)) < least
+                            least := cost, first := q
+                    Start(first, shot)
+                    rest := []
+                    for q in rocks
+                        if q != first
+                            rest.Push(q)
+                    rocks := rest
+                }
+            }
+            if !burn
+                MineFlame(false)
+            way := MineKeepWay(rocks, GetKeyState("w"))
+            if burn and !way.Length
+                way := [MineTo(burn.rock)]
+            if !way.Length {
+                ; nothing close by: to the gold further away
+                far := 0
+                if !burn
+                    for q in MineRocks(shot)
+                        if MineReachable(q) and (!far or q.far < far.far) and !(A_TickCount < noUntil and Abs(Mod(mineYaw + q.turn - noYaw + 36180, 360) - 180) < 75)
+                            far := q
+                if far and A_TickCount - backAt > 6000 {
+                    LookRound()
+                    continue
+                }
+                if far {
+                    none := 0, Straight()
+                    if Abs(far.turn) > 6
+                        MineTurnBy(far.turn, id)
+                    if !GetKeyState("w")
+                        MineStuck(0, true), MineWalked(), MineHold("w")
+                    else if MineStuck(shot)
+                        MineAround(id), around += 1
+                    Pause2(25, id)
+                    continue
+                }
+                MineSteps()
+                ; none at all: look to the other sides first, then further into the mine
+                if !burn and (none += 1) < 4
+                    MineTurnBy(100, id)
+                else if !burn {
+                    LogRun("No gold around here. Walking on")
+                    WalkOn(), none := 0
+                }
+                Pause2(30, id)
+                continue
+            }
+            none := 0, goal := way[1]
+            ; it should be right in the picture, and it has not been there for a while: it is gone
+            if goal.rock.now = minePicture or Abs(goal.turn) >= 40
+                goal.rock.looks := 0
+            else
+                goal.rock.looks := (goal.rock.HasProp("looks") ? goal.rock.looks : 0) + 1
+            if !burn and goal.rock.looks > 9 and A_TickCount - goal.rock.at > 1800 {
+                for m in mineMap
+                    if m = goal.rock {
+                        mineMap.RemoveAt(A_Index)
+                        break
+                    }
+                Pause2(20, id)
+                continue
+            }
+            MineShow(burn ? MineTo(burn.rock) : goal, burn)
+            if burn {
+                Onwards(goal, shot)
+                Pause2(20, id)
+                continue
+            }
+            ; the next one is far away. Maybe there is one right behind it
+            if goal.rock != goalRock and goal.far > 2.2 and A_TickCount - backAt > 20000 {
+                LookRound(), minePlan := []
+                continue
+            }
+            ; is it really getting closer? Sliding along a wall looks like walking
+            if goal.rock != goalRock
+                LogRun("Going to gold, distance " Round(goal.far, 2) ", turn " Round(goal.turn))
+            if goal.rock != goalRock or goal.far < goalBest - 0.1
+                goalRock := goal.rock, goalBest := goal.far, goalAt := A_TickCount
+            ; it should be right here, but there is nothing to see
+            if goal.far < 0.5 and goal.rock.now != minePicture and (goal.rock.lost += 1) > 6 {
+                for m in mineMap
+                    if m = goal.rock {
+                        mineMap.RemoveAt(A_Index)
+                        break
+                    }
+                continue
+            }
+            if MineInView(goal) {
+                keys := MineTowards(goal.turn)
+                if !loose
+                    MineStuck(0, true), blocked := 0, loose := true
+                if blocked >= 2 or MineStuck(shot) or A_TickCount - goalAt > 1500
+                    GetBy(goal)
+                else
+                    MineWalked(), MineSteps(keys*), Pause2(25, id)
+                continue
+            }
+            Straight()
+            if Abs(goal.turn) > (goal.far > 0.9 ? 8 : 14)
+                MineTurnBy(goal.turn, id)
+            stuck := GetKeyState("w") and MineStuck(shot)
+            if !GetKeyState("w")
+                MineStuck(0, true), MineWalked(), MineHold("w"), blocked := 0
+            else if (blocked >= 2 or stuck) and !goal.rock.HasProp("hops") and MineLanes(shot)[2] < 12 and (goal.far > MineReach * 1.35 or goal.rock.tries)
+                Hop(goal)
+            else if blocked >= 4 or stuck or A_TickCount - goalAt > 1300 {
+                ; nearly in reach: first from here
+                if goal.far < MineReach * 1.35 and !goal.rock.tries and goal.rock.now = minePicture and !goal.rock.HasProp("from")
+                    goal.rock.from := true, Start(goal, shot)
+                else
+                    Bumped(goal), MineWalked()
+                blocked := 0
+            } else
+                Steer(goal, shot)
+            Pause2(25, id)
+        }
+    } finally
+        MineKeys()
+
+    ; It walked sideways or backwards. From here on it is straight ahead again
+    Straight() {
+        if loose
+            MineWalked(), MineSteps(), MineStuck(0, true), loose := false
+    }
+
+    ; Past what stands in front of it, before it walks into it. The gold itself is no obstacle
+    Steer(goal, shot) {
+        static at := 0, to := ""
+        if A_TickCount - at < 90
+            return
+        at := A_TickCount, lanes := MineLanes(shot)
+        ; rails go all the way across, and it can walk over those
+        if goal.far > 0.8 and lanes[2] >= (to = "" ? 12 : 5) and Min(lanes[1], lanes[3]) < 5 {
+            if to = "" or !GetKeyState(to)
+                to := lanes[1] < lanes[3] ? "a" : "d"
+            MineWalked(), MineSteps("w", to)
+        } else if to != ""
+            MineWalked(), MineSteps("w"), to := ""
+    }
+
+    ; It does not get any further. A barrel, a fence or a crate is low enough to jump over
+    Hop(goal) {
+        goal.rock.hops := 1
+        LogRun("Something is in the way. Jumping over it")
+        MineGo(id, 450, "w"), MineWalked(), MineKeys("w"), MineStuck(0, true), blocked := 0, goalAt := A_TickCount, goalBest := goal.far + 0.3
+    }
+
+    Start(q, shot) {
+        burn := { rock: q.rock, from: A_TickCount, walked: 0, stay: false, turned: 0, step: A_TickCount, seen: A_TickCount, first: 0, best: 0, bestAt: A_TickCount, eyes: 0, gone: 0, closer: false, why: "" }, mineBurn := q.rock, q.rock.lit := A_TickCount
+        if q.rock.sized != minePicture
+            MineWatch(q.rock, shot)
+        LogRun((q.rock.size and q.rock.size < 0.045 ? "Melting the rest of a rock" : "Melting") ", distance " Round(q.far, 2) ", at " Round(q.rock.px) "," Round(q.rock.py) ", size " Round(q.rock.size * 1000))
+        Aim(shot)
+    }
+
+    ; One look all around, then it turns to where most of the gold on the floor is. False when there is none to see
+    View() {
+        most := 0, to := 0, begun := mineYaw
+        loop 6 {
+            if A_Index > 1
+                MineTurnBy(60, id)
+            Pause2(40, id), pic := MineLook(id), MineLearn(pic, id), sum := 0
+            for q in MineRocks(pic)
+                if q.far > 0.8 and q.far < 9 and Abs(q.turn) < 45 and MineReachable(q)
+                    sum += 1
+            ; not back to where nothing came in
+            if A_TickCount < noUntil and Abs(Mod(mineYaw - noYaw + 36180, 360) - 180) < 60
+                sum -= 4
+            if sum > most
+                most := sum, to := mineYaw
+        }
+        MineTurnBy(Mod((most ? to : begun) - mineYaw + 36180, 360) - 180, id)
+        return most > 0
+    }
+
+    ; Further into the mine, until it sees gold or a wall
+    WalkOn() {
+        if !View()
+            MineTurnBy(75, id)
+        MineStuck(0, true), MineWalked(), MineHold("w"), from := A_TickCount
+        while A_TickCount - from < 2500 {
+            Pause2(30, id), shot := MineLook(id), MineLearn(shot, id)
+            if A_TickCount - from > 300
+                for q in MineRocks(shot)
+                    if !q.fire and !q.high
+                        return
+            if MineStuck(shot)
+                return MineSteps()
+        }
+    }
+
+    ; Nothing moves in the picture: all keys up, another goal, and away from here
+    Wake() {
+        global minePlan := []
+        q := goalRock ? MineTo(goalRock) : 0
+        LogRun("It just stands here. Going another way. Keys " (GetKeyState("w") ? "w" : "-") (GetKeyState("a") ? "a" : "-") (GetKeyState("s") ? "s" : "-") (GetKeyState("d") ? "d" : "-") (q ? ", gold at " Round(q.far, 2) " turn " Round(q.turn) (q.rock.now = minePicture ? " seen" : " not seen") : ""))
+        for key in ["w", "a", "s", "d", "Space"]
+            Send "{" key " up}"
+        MineFlame(false)
+        if goalRock
+            goalRock.skip := A_TickCount + 8000
+        goalRock := 0, blocked := 0, turnTo := Random(100, 260)
+        MineTurnBy(turnTo, id), MineGo(id, 900, "w"), MineSteps("w")
+    }
+
+    ; Looks to the other sides too, still walking
+    LookRound() {
+        Straight()
+        backAt := A_TickCount
+        loop 2 {
+            MineTurnBy(120, id)
+            loop 2
+                Pause2(20, id), MineLearn(MineLook(id), id)
+        }
+    }
+
+    ; Points the flame at the middle of the rock that burns, or at where it has to be
+    Aim(shot) {
+        rock := burn.rock, g := MineTo(rock), spot := MineSpot(g.ahead, g.side, 0.07)
+        if rock.now = minePicture
+            spot := { x: rock.px, y: rock.py }
+        MineFlame(true, shot, spot.x, spot.y)
+    }
+
+    ; It watches the rock that burns. While the flame is on it, the rock gets smaller and smaller, and it is only done when the
+    ; rock is gone. When it does not get smaller, the flame does not get there: closer, and in the end on to the next one
+    Burning(shot, tank) {
+        rock := burn.rock, now := A_TickCount, time := now - burn.from, here := rock.now = minePicture
+        if here {
+            burn.gone := 0, burn.seen := now
+            if rock.sized = minePicture {
+                burn.eyes += 1
+                ; suddenly a big one: the small one is gone, and that is the one behind it
+                if burn.best and burn.best < 0.04 and rock.size > burn.best * 1.45 and rock.size > 0.042
+                    return Broken("the next one is right behind it")
+                if !burn.first
+                    burn.first := rock.size
+                if !burn.best or rock.size < burn.best * 0.96
+                    burn.best := rock.size, burn.bestAt := now
+            }
+        } else
+            burn.gone += 1
+        if burn.gone > 2 and now - burn.seen > 200 {
+            ; the line around it only shows from close by
+            if !burn.eyes and time < 1300 {
+                burn.closer := true, Aim(shot)
+                return
+            }
+            if !burn.eyes
+                return Missed("There is nothing to see there", tank, 1500)
+            ; it was still big: then something is in front of it, or it is out of the picture
+            return burn.best > 0.041 ? Missed("It is out of sight", tank, 1500) : Broken("")
+        }
+        ; no line around it: then only the tank tells something
+        slow := now - burn.bestAt
+        if !burn.eyes and mineGainAt > burn.from + 900
+            slow := Min(slow, now - mineGainAt)
+        if slow > 2300 or time > 8000
+            return Missed("The flame does not get to it", tank, 8000)
+        burn.closer := slow > 750
+        Aim(shot)
+    }
+
+    Broken(why) {
+        global minePlan, mineBurn
+        rock := burn.rock, time := A_TickCount - burn.from
+        LogRun("Broken after " Round(time / 1000, 1) " s, size " Round(burn.first * 1000) " to " Round(burn.best * 1000) ", walked on for " Round(burn.walked / 1000, 1) " s" (burn.why = "" ? "" : ", " burn.why) (why = "" ? "" : ". " why))
+        burn := mineBurn := 0, meltAt := A_TickCount, good := { x: mineX, y: mineY }, around := 0
+        for m in mineMap
+            if m = rock {
+                mineMap.RemoveAt(A_Index)
+                break
+            }
+        if minePlan.Length and minePlan[1] = rock
+            minePlan := []
+    }
+
+    Missed(why, tank, ms) {
+        global minePlan, mineBurn
+        rock := burn.rock
+        LogRun(why ". Going on. After " Round((A_TickCount - burn.from) / 1000, 1) " s, size " Round(burn.first * 1000) " to " Round(burn.best * 1000) ", distance " Round(MineTo(rock).far, 2))
+        burn := mineBurn := 0, rock.skip := A_TickCount + ms, rock.tries += 1
+        if ms > 2000 {
+            dry.Push({ x: rock.x, y: rock.y, at: A_TickCount, tank: tank, rock: rock, stands: 0 })
+            if rock.tries > 1
+                Ban(rock, 0.15, 60000)
+        }
+        if minePlan.Length and minePlan[1] = rock
+            minePlan := []
+    }
+
+    ; While a rock burns it already walks towards the next one, without turning, as far as the flame still reaches this one
+    Onwards(goal, shot) {
+        ; its own ones: MineFill has a side too, the way it slides along a wall
+        local side := 0, far := 0
+        g := MineTo(burn.rock), MineWalked(), step := A_TickCount - burn.step, burn.step := A_TickCount
+        if burn.closer {
+            burn.why := "closer"
+            if g.far > 0.22 and !burn.stay
+                loose := true, MineSteps(MineTowards(g.turn)*)
+            else
+                MineSteps()
+            return
+        }
+        why := burn.stay ? "in the way" : A_TickCount - burn.seen > 250 ? "not seen" : A_TickCount - mineSure > 1200 ? "unsure" : goal.far <= 0.3 ? "close" : ""
+        if why = ""
+            for turn in [goal.turn, goal.turn + 45, goal.turn - 45] {
+                keys := A_Index = 1 ? MineTowards(turn) : MineWays[Mod(Round(turn / 45) + 8, 8) + 1]
+                ahead := g.ahead, side := g.side, part := keys.Length = 2 ? 0.05 : 0.07
+                for key in keys
+                    ahead -= key = "w" ? part : key = "s" ? -part : 0, side -= key = "d" ? part : key = "a" ? -part : 0
+                far := Sqrt(ahead * ahead + side * side), spot := MineSpot(ahead, side, 0.07)
+                if (far < MineReach * 0.88 or far < g.far) and (far > 0.22 or far > g.far) and spot.y < 860 and spot.y > 130 and spot.x > 280 and spot.x < 1640 {
+                    loose := true, MineSteps(keys*), burn.walked += step
+                    return
+                }
+            }
+        MineSteps(), burn.why := why = "" ? "reach" : why
+    }
+
+    ; Something is in the way. First a jump over it, then around it on one side and on the other, always without turning the
+    ; camera. After that it goes to other gold
+    GetBy(goal) {
+        global minePlan
+        rock := goal.rock, bumps := rock.bumps := (rock.HasProp("bumps") ? rock.bumps : 0) + 1, at := Mod(Round(goal.turn / 45) + 8, 8)
+        if bumps = 1 {
+            LogRun("Something is in the way. Jumping over it")
+            MineGo(id, 550, MineWays[at + 1]*)
+        } else if bumps < 4 {
+            past := bumps = 3 ? -pastSide : pastSide
+            LogRun("Something is in the way. Going around it, " (past > 0 ? "right" : "left"))
+            free := MineGo(id, 700, MineWays[Mod(at + past * 2 + 8, 8) + 1]*)
+            ; nothing on that side: the other one first next time
+            if !free
+                pastSide := -past
+            MineGo(id, 500, MineWays[Mod(at + past + 8, 8) + 1]*)
+        } else {
+            LogRun("No way to that gold. Going to other gold")
+            a := (mineYaw + goal.turn) / 57.2958
+            loop 3
+                mineWalls.Push({ x: mineX + 0.2 * Sin(a) + (A_Index - 2) * 0.25 * Cos(a), y: mineY + 0.2 * Cos(a) - (A_Index - 2) * 0.25 * Sin(a), over: A_TickCount + 25000 })
+            Ban(rock, 0.2, 25000), rock.skip := A_TickCount + 25000, rock.bumps := 0, minePlan := [], goalRock := 0, around += 1
+        }
+        MineWalked(), MineStuck(0, true), blocked := 0, goalAt := A_TickCount, goalBest := goal.far + 0.2
+    }
+
+    ; Nothing comes in here: the gold is up on a ledge, or it is down in a hole itself. It turns its back on it and goes to
+    ; other gold. Its place on the map is a bit off after bumping into things, but where it looks is always right
+    Leave() {
+        global minePlan := []
+        LogRun("No gold comes in here. Going somewhere else")
+        again := A_TickCount - leftAt < 25000 ? again + 1 : 0
+        MineWalked(), MineKeys()
+        noYaw := mineYaw + (dry.Length ? MineTo(dry[dry.Length]).turn : 0), noUntil := A_TickCount + 10000
+        ; and it stays away from this place for a while
+        mineMap := [], mineBad := [{ x: mineX, y: mineY, size: 1.9, over: A_TickCount + 45000 }], mineWalls := [], dry := [], around := 0, blocked := 0, goalRock := 0
+        back := MineTo(good), free := false
+        if back.far > 0.4 {
+            ; it could walk there before, so that way is free. Not on past the press, between the high rocks
+            MineTurnBy(back.turn, id), free := MineGo(id, Min(6000, back.far / 0.3 * 1000), "w")
+            if free
+                View()
+        } else {
+            if again or !View()
+                MineTurnBy(noYaw + 180 - mineYaw, id)
+            free := !again and MineGo(id, 3000, "w")
+        }
+        if !free {
+            ; still a wall: it is in a hole. Sliding along the wall, at a corner along the next one. Pushing against it all the
+            ; time, it slips out by itself where there is an opening
+            LogRun("Looking for the way out of here")
+            from := A_TickCount
+            while A_TickCount - from < 40000 and !(MineGo(id, 6000, "w", side) and MineGo(id, 2200, "w"))
+                ; always the same turn can go round in circles, so after once all the way around it is a different one
+                MineTurnBy(Mod(A_Index, 7) ? (side = "d" ? 90 : -90) : Random(50, 310), id)
+            ; and the gold it comes from is behind it
+            noYaw := mineYaw + 180, noUntil := A_TickCount + 10000
+        }
+        MineKeys(), gainAt := leftAt := backAt := A_TickCount
+        loop 2
+            MineLearn(MineLook(id), id), Pause2(20, id)
+    }
+
+    ; It is in the dark gap between the high steps and the wall. The way out is over the low stairs in there: jumping along the
+    ; wall, around every corner, until it is light again
+    Climb() {
+        global minePlan := []
+        LogRun("In a dark gap. Climbing out")
+        MineKeys(), from := A_TickCount, turns := 0
+        while A_TickCount - from < 45000 {
+            MineGo(id, 5000, "w", side)
+            if (now := MineDark(, 1600)) >= 0 and now < 42
+                break
+            turns += 1
+            MineTurnBy(Mod(turns, 6) ? (side = "d" ? 90 : -90) : Random(50, 310), id)
+        }
+        LogRun("Out of the gap after " Round((A_TickCount - from) / 1000) " s")
+        MineKeys(), noYaw := mineYaw + 180, noUntil := A_TickCount + 12000
+        mineMap := [], mineBad := [{ x: mineX, y: mineY, size: 1.2, over: A_TickCount + 30000 }], mineWalls := [], dry := [], around := 0, blocked := 0, goalRock := 0
+        View(), MineGo(id, 1500, "w"), gainAt := backAt := A_TickCount
+    }
+
+    ; Is the rock it just fired at still there, as big as before? When not, its gold is only on the way
+    Stands() {
+        if A_TickCount - dry[dry.Length].at > 4500
+            return true
+        for q in dry
+            if q.stands > 1
+                return true
+        return false
+    }
+
+    ; Turns around for a moment, to see the gold at its back
+    Behind() {
+        MineKeys(), backAt := A_TickCount, MineTurnBy(180, id)
+        loop 2
+            Pause2(30, id), MineLearn(MineLook(id), id)
+        MineStuck(0, true)
+    }
+
+    ; Something is in the way to this one. It remembers where, so that it picks gold with a free way there from now on
+    Bumped(goal) {
+        global minePlan := []
+        around += 1, bumps := goal.rock.HasProp("bumps") ? goal.rock.bumps + 1 : 1, goal.rock.bumps := bumps
+        a := (mineYaw + goal.turn) / 57.2958
+        mineWalls.Push({ x: mineX + 0.2 * Sin(a), y: mineY + 0.2 * Cos(a), over: A_TickCount + 15000 })
+        if bumps > 1
+            Ban(goal.rock, 0.22, 25000)
+        Behind()
+        other := false
+        for m in mineMap
+            if m != goal.rock and m.seen > 1 and A_TickCount > m.skip and !Bad(m) and (q := MineTo(m)).far < 2.5 and !MineWall(q)
+                other := true
+        if other
+            LogRun("Something is in the way. Going to other gold")
+        else
+            MineAround(id)
+        goalRock := 0
+    }
+
+    ; Is there still gold at the place it just melted? What is left there gives the rest of it, and it is close by
+    Leftover(rocks) {
+        global minePlan
+        if A_TickCount - left.at > 2500
+            return left := 0
+        for q in rocks
+            if q.rock.now = minePicture and q.far < 1 and (q.rock.x - left.x) ** 2 + (q.rock.y - left.y) ** 2 < 0.04 {
+                if (left.count += 1) > 1 {
+                    if !(minePlan.Length and minePlan[1] = q.rock)
+                        LogRun("Not all of it melted. Going back to the rest"), minePlan.InsertAt(1, q.rock)
+                    q.rock.tries := Max(1, q.rock.tries), left := 0
+                }
+                return
+            }
+    }
+
+    Ban(p, size, ms) => mineBad.Push({ x: p.x, y: p.y, size: size, over: A_TickCount + ms })
+
+    Bad(m) {
+        if A_TickCount < noUntil and Abs(Mod(mineYaw + MineTo(m).turn - noYaw + 36180, 360) - 180) < 75
+            return true
+        ; near the press only what it has clearly seen down on the floor
+        if m.high >= 2 or (MineNearPress(m.x, m.y) and (m.high > -3 or !mineZone or (m.x - mineZone.x) ** 2 + (m.y - mineZone.y) ** 2 < 1.2))
+            return true
+        i := mineBad.Length
+        while i > 0 {
+            p := mineBad[i]
+            if A_TickCount > p.over
+                mineBad.RemoveAt(i)
+            else if (p.x - m.x) ** 2 + (p.y - m.y) ** 2 < p.size ** 2
+                return true
+            i -= 1
+        }
+        return false
+    }
+}
+
+; Advanced mode: the gold it is going to, and the one after that. All of the way would only jump around while it walks
+MineShow(q, burns) {
+    spot := q.rock.now = minePicture ? { x: q.rock.px, y: q.rock.py } : MineSpot(Max(-0.3, q.ahead), q.side, 0.06), x := spot.x * 1.333, y := spot.y * 1.357
+    if burns
+        Esp("goal", 400, [["ring", x, y, 30, 0, "Melting", 0xFF8A3D]])
+    else
+        Esp("goal", 400, [["line", 1280, 700, x, y, "", 0xFFC24D], ["ring", x, y, 22, 0, "Going here", 0xFFC24D]])
+}
+
+; Follows the yellow arrows to the press and uses it. True when the tank is empty again
+; Is it really full? The bar looks full a bit earlier, but the arrows to the press only come when it says FULL!
+MineFull(shot) {
+    if MineTank(shot) < 0.95
+        return false
+    ; TANK FULL! USE THE PRESS! at the top
+    n := 0
+    loop 60 {
+        y := 175 + A_Index
+        loop 130 {
+            c := MinePixel(shot, 700 + A_Index * 4, y)
+            n += (c & 255) > 235 and ((c >> 8) & 255) > 235 and ((c >> 16) & 255) > 235
+        }
+    }
+    if n > 900 and n < 2600
+        return true
+    ; or FULL! above the tank. The numbers are wider, and they end further to the left
+    n := 0, left := 9999, right := 0
+    loop 30 {
+        y := 247 + A_Index
+        loop 120 {
+            x := 1795 + A_Index, c := MineSide(shot, x, y)
+            if (c & 255) > 215 and ((c >> 8) & 255) > 215 and ((c >> 16) & 255) > 215
+                n += 1, left := Min(left, x), right := Max(right, x)
+        }
+    }
+    return n > 335 and n < 415 and left > 1811 and left < 1820 and right > 1893 and right < 1900
+}
+
+MinePress(id) {
+    global phase
+    Say(phase := "The tank is full. Going to the press")
+    start := A_TickCount, tapped := 0, turned := 0, sure := false, side := "d", sideAt := 0, prompted := false, MineStuck(0, true)
+    try {
+        while A_TickCount - start < 70000 {
+            shot := MineLook(id), tank := MineTank(shot)
+            if tank >= 0 and tank < mineEmpty {
+                MineKeys()
+                ; the coins come when it is empty
+                loop 40 {
+                    if MineTank(MineLook(id)) < 0.03
+                        break
+                    Pause2(250, id)
+                }
+                Pause2(300, id)
+                global mineAway := true, mineX := MineAtlas.press.x, mineY := MineAtlas.press.y, mineWalk := A_TickCount, mineLost := 0, mineDoubt := 0
+                return true
+            }
+            sure := sure or MineFull(shot)
+            if !sure and turned > 9 {
+                LogRun("No arrows to the press, so it is not full yet")
+                return "more"
+            }
+            press := 0
+            for q in MinePieces(shot, IsPressRed, 130, 40, 1780, 900, 8, 24, 20)
+                if !press or q.n > press.n
+                    press := q
+            ; right in front of it the whole picture is red: then the press is working
+            if press and press.n > 1500 {
+                MineKeys()
+                Pause2(200, id)
+                continue
+            }
+            ; it says COLLECT: stand still and hold E
+            roof := MineRoof(shot)
+            if MinePrompt(shot, roof) {
+                prompted := true, MineKeys()
+                LogRun("Pressing E at the press")
+                Pause2(80, id), MineTap("e", id, 700), from := A_TickCount
+                ; the camera shows the press for about 4 seconds, and then the tank is empty. Until then it does nothing. When it
+                ; still says COLLECT after a while, the key did not count
+                while A_TickCount - from < 9000 {
+                    shot := MineLook(id)
+                    if (tank := MineTank(shot)) >= 0 and tank < mineEmpty
+                        break
+                    if A_TickCount - from > 2000 and MinePrompt(shot, MineRoof(shot))
+                        break
+                    Pause2(150, id)
+                }
+                continue
+            }
+            ; at the press, but not in front of it: around it, facing it, until it says COLLECT
+            if roof and roof.y > 235 and (press or roof.n > 110) {
+                turned := 0
+                if !sideAt
+                    sideAt := A_TickCount, MineStuck(0, true), LogRun("At the press. Looking for its front")
+                if Abs(roof.x - 960) > 60
+                    MineTurnBy(Max(-60, Min(60, MineFar(roof.x) * MineTurn)), id)
+                if MineStuck(shot) or A_TickCount - sideAt > 9000 {
+                    ; something is there: a bit back, and then the other way around
+                    side := side = "d" ? "a" : "d", sideAt := A_TickCount
+                    MineKeys("s", side), Pause2(600, id), MineStuck(0, true)
+                }
+                if roof.y < 300
+                    MineKeys("w", side)
+                else if roof.y > 440
+                    MineKeys("s", side)
+                else
+                    MineKeys(side)
+                Pause2(40, id)
+                continue
+            }
+            if sideAt
+                MineKeys(), sideAt := 0
+            way := MineWay(shot, roof)
+            if way {
+                Esp("goal", 500, [["line", 1280, 700, way.x * 1.333, way.y * 1.357, "", 0xFFD23D]])
+                if Abs(way.turn) > 9
+                    MineTurnBy(Max(-60, Min(60, way.turn)), id)
+                turned := 0
+            } else if press {
+                MineFace(press.x, id)
+                turned := 0
+            } else {
+                MineKeys()
+                MineTurnBy(100 * MineTurn, id)
+                if (turned += 1) > 14
+                    MineKeys("w"), Pause2(1500, id), turned := 0
+                continue
+            }
+            MineHold("w")
+            ; E only does something at the press, and at the exit far away from it
+            if !prompted and A_TickCount - start > 25000 and press and press.n > 110 and A_TickCount - tapped > 450
+                MineTap("e", id, 500), tapped := A_TickCount
+            if MineStuck(shot)
+                MineAround(id)
+            Pause2(50, id)
+        }
+    } finally
+        MineKeys()
+    LogRun("Did not get to the press")
+    return false
+}
+
+; Where the arrows on the ground go, seen from your character: how far to turn in degrees. 0 = no arrows
+; The yellow roof of the press, or 0
+MineRoof(shot) {
+    roof := 0
+    for q in MinePieces(shot, IsArrow, 130, 40, 1770, 900, 6, 18, 2)
+        if q.w >= 90 and q.h >= 54 and q.n >= 70 and q.n * 36 > q.w * q.h * 0.1 and (!roof or q.n > roof.n)
+            roof := q
+    return roof
+}
+
+IsPrompt(r, g, b) => r > 78 and r < 128 and Abs(r - g) < 16 and Abs(g - b) < 16
+
+; [E] COLLECT: a gray circle with an E in a dark box, with white letters next to it. 0 when it is not there
+MinePrompt(shot, roof) {
+    ; its box can cover the roof. Then it is close to the middle of the picture
+    if !roof
+        roof := { x: 860, y: 380 }
+    for q in MinePieces(shot, IsPrompt, Integer(Max(140, roof.x - 190)), Integer(Max(60, roof.y - 20)), Integer(Min(1700, roof.x + 330)), Integer(Min(900, roof.y + 330)), 4, 12, 4) {
+        if q.w < 36 or q.w > 96 or q.h < 36 or q.h > 84 or q.n < 50
+            continue
+        ; the piece can have a bit of what is behind it, so the middle is not exact
+        for at in [[q.l + q.w / 2, q.t + q.h / 2], [q.x, q.y], [q.x, q.y - 8], [q.x, q.y + 8]]
+            if MineWords(shot, at[1], at[2])
+                return { x: at[1], y: at[2] }
+    }
+    return 0
+}
+
+; Is there a dark box with white letters to the right of this spot?
+MineWords(shot, x, y) {
+    night := 0, letters := 0
+    ; the box above and below the letters is dark
+    loop 14 {
+        at := A_Index
+        for dy in [-24, -20, 18, 22]
+            c := MinePixel(shot, x + 36 + at * 5, y + dy), night += Max(c >> 16 & 255, c >> 8 & 255, c & 255) < 75
+    }
+    loop 48 {
+        at := A_Index
+        for dy in [-6, -3, 0, 3, 6]
+            c := MinePixel(shot, x + 34 + at * 2, y + dy), letters += Min(c >> 16 & 255, c >> 8 & 255, c & 255) > 150
+    }
+    return night >= 50 and letters >= 10 and letters < 150
+}
+
+MineWay(shot, roof := 0) {
+    sx := 0, sy := 0, sum := 0, count := 0, list := [], ahead := 0
+    for q in MinePieces(shot, IsArrow, 130, 40, 1770, 900, 6, 18, 2) {
+        dx := q.x - 960, dy := q.y - 540, far := Sqrt(dx * dx + dy * dy)
+        ; one arrow, not something big in that color
+        if q.w > 130 or q.h > 460 or far < 45 or far > 420
+            continue
+        ; the press itself has the same color
+        if roof and q.x > roof.l - 70 and q.x < roof.l + roof.w + 70 and q.y > roof.t - 90 and q.y < roof.t + roof.h + 90
+            continue
+        list.Push(q)
+        if dy < 0 and Abs(dx) < -dy
+            ahead += q.n
+    }
+    for q in list {
+        dx := q.x - 960, dy := q.y - 540, far := Sqrt(dx * dx + dy * dy)
+        ; when they are in front of you, nothing behind you counts
+        if ahead >= 14 and !(dy < 0 and Abs(dx) < -dy)
+            continue
+        part := q.n / far, sx += dx / far * part, sy += dy / far * part, sum += part, count += q.n
+    }
+    if count < 5
+        return 0
+    sx /= sum, sy /= sum
+    ; all around you means it is something else
+    if sx * sx + sy * sy < 0.35
+        return 0
+    ; the camera looks down on the ground, so what is far away is closer together
+    turn := DllCall("msvcrt\atan2", "double", sx, "double", -sy * 1.7, "cdecl double") * 57.2958
+    return { turn: turn, x: 960 + sx * 250, y: 540 + sy * 250 }
+}
+
 ; ---------- RECORDER ----------
 ; With the toggle on, every run saves what the macro sees and what it decides in
 ; the runs folder. Nothing is sent anywhere.
@@ -8517,7 +12380,7 @@ OpenRun() {
             try DirDelete old[A_Index], true
     recDir := "runs\run-" FormatTime(, "yyyyMMdd-HHmmss")
     DirCreate A_ScriptDir "\" recDir
-    LogRun(pickHunt.Value ? "Hunt, shoot right away: " sightList.Text : pickIndex.Value ? "Index hunt" : pickMystery.Value ? "Mystery hunt: " (FillsMystery() ? "index" : Zones[indexZone].name) : "Shooting range")
+    LogRun(pickHunt.Value ? "Hunt, shoot right away: " sightList.Text : pickIndex.Value ? "Index hunt" : pickMystery.Value ? "Mystery hunt: " (FillsMystery() ? "index" : Zones[indexZone].name) : pickLeader.Value ? "Leaderboard" : pickEvent.Value ? "Event: Goblin Mine" : "Shooting range")
 }
 
 ; Writes a message to the log of this run, unless it is the same as the last one
