@@ -2,6 +2,8 @@
 
 # Snipe For Animals Macro
 
+> **This macro is merging into [Huss](https://huss.cat/) and will no longer receive updates.** Huss is a free, open source macro for the same game, and I'm one of its developers. [Download Huss](https://huss.cat/) or [join the Discord](https://discord.gg/nqYnB3GFWy).
+
 A macro that plays the Roblox game **Snipe for Animals** for you. It watches your screen and moves the mouse and keyboard like you would. It's written in AutoHotkey v2.
 
 ## What it can do

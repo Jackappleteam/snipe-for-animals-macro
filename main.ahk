@@ -10,7 +10,7 @@
 ;  Macros only look and click while Roblox is the active window.
 ; ============================================================
 
-Version := "1.8.0"     ; must be the same as the release on GitHub, or the update banner never goes away
+Version := "1.8.1"     ; must be the same as the release on GitHub, or the update banner never goes away
 
 ; Opened from inside the zip, Windows only takes this one file out of it, and nothing works without the others
 if !FileExist(A_ScriptDir "\animals.txt") {
@@ -184,6 +184,8 @@ ReleasePage := "https://github.com/jackappleteam/snipe-for-animals-macro/release
 UpdateUrl := "https://api.github.com/repos/jackappleteam/snipe-for-animals-macro/releases/latest"
 DownloadStart := "https://github.com/jackappleteam/snipe-for-animals-macro/releases/download/"
 ZipName := "snipe-for-animals-macro.zip"
+HussPage := "https://huss.cat/"
+HussDiscord := "https://discord.gg/nqYnB3GFWy"
 IconUrl := "https://raw.githubusercontent.com/jackappleteam/snipe-for-animals-macro/main/icon.png"    ; the profile picture in Discord, which has to be online
 updateNew := 0         ; the newer release: version, url, hash
 updateReady := false   ; there is one
@@ -222,7 +224,7 @@ RankColors := [[0x9FB2D3, 0x546185], [0x47E557, 0x19882D], [0x23A7EC, 0x2961E0],
     [0xD7AE73, 0x815630], [0xEFB6DB, 0xDE54A6], [0xDBCCED, 0x946ACD], [0x7D6EE5, 0x3A2C85], [0xBBE6E9, 0x54A4C2], [0xE4D6BF, 0x9669D3], [0xF5D45F, 0x6E4E0C]]
 
 MenuW := 780, MenuH := 476
-BannerH := 34, bannerTop := 0    ; the update banner. bannerTop = how far it pushes the menu down now
+BannerH := 34, bannerTop := 0    ; one banner, for Huss and for updates. bannerTop = how far they push the menu down now
 page := "macro"
 hovered := 0
 parts := []            ; everything drawn in the menu
@@ -371,6 +373,13 @@ bannerText := MenuPart("alertText", "update", 16, 0, 300, BannerH, "", { under: 
 updateBtn := MenuPart("alertButton", "update", 328, 5, 150, 24, "Download and install", { under: "alert", click: (*) => DownloadUpdate() })
 newsBtn := MenuPart("alertButton", "update", 486, 5, 90, 24, "What's new", { under: "alert", click: (*) => Run(ReleasePage) })
 
+; --- Huss banner, always at the top. The one for updates goes below it
+MenuPart("alertText", "huss banner", 16, 0, 300, BannerH, "Merging into Huss!", { under: "alert" })
+MenuPart("alertButton", "huss banner", 328, 5, 150, 24, "Download", { under: "alert", click: (*) => Run(HussPage) })
+MenuPart("alertButton", "huss banner", 486, 5, 120, 24, "Join Discord", { under: "alert", click: (*) => Run(HussDiscord) })
+MenuPart("alertButton", "huss banner", 614, 5, 90, 24, "More info", { under: "alert", click: (*) => ShowPage("huss") })
+AddBanner("huss banner")
+
 ; the boxes and headings behind everything. Made last and put at the very back
 backdrop := ui.AddPicture("x0 y0 w" MenuW " h" MenuH " 0xE 0x4000000")
 DllCall("SetWindowPos", "ptr", backdrop.Hwnd, "ptr", 1, "int", 0, "int", 0, "int", 0, "int", 0, "uint", 0x13)
@@ -381,7 +390,7 @@ ui.OnEvent("Close", (*) => ExitApp())
 OnExit (*) => ReleaseKeys()
 UseTheme(themeName)
 HookHints()
-ui.Show("w" MenuW " h" MenuH)
+ui.Show("w" MenuW " h" MenuH + bannerTop)
 SetTimer PlaceLog, 300
 SetTimer DrawEsp, 33
 SetTimer DiscordTick, 500
@@ -869,6 +878,20 @@ DrawBackdrop() {
         art.Box(206, 190, 558, 170, 10, c.card), art.Box(220, 242, 400, 34, 8, c.field)
         art.Write("Mention", 220, 288, 100, 34, 14, c.text, true)
         art.Box(326, 288, 206, 34, 8, c.field), art.Box(544, 288, 206, 34, 8, c.field)
+    } else if page = "huss" {
+        art.Box(206, 16, 558, 358, 10, c.card)
+        art.Write("Merging into Huss!", 220, 26, 530, 26, 18, c.text, true)
+        art.Write("Huss is a free, open source macro for this game, and I'm one of its developers.", 220, 56, 530, 20, 13, c.text, false, 0, true)
+        for i, line in [["Way faster", "Its YOLO AI model finds every animal in one look. This macro searches for them by color."],
+            ["More to farm", "Chest farm, Animal farm, x2 training, and mystery, rarity and index hunts."],
+            ["Made for AFK", "It can rejoin every few hours before Roblox gets slow, and it updates itself."],
+            ["Fits your screen", "It works with Roblox windows of nearly any size, not just 1920 x 1080."]] {
+            y := 98 + (i - 1) * 56
+            art.Box(220, y, 4, 38, 2, c.accent)
+            art.Write(line[1], 236, y - 1, 510, 20, 14, c.text, true), art.Write(line[2], 236, y + 19, 514, 34, 12, c.dim, false, 0, true)
+        }
+        art.Write("This macro will no longer receive updates.", 220, 318, 530, 20, 13, c.text, true)
+        art.Write("Goblin Mine, Sell all and your own Discord webhook are only in here for now.", 220, 339, 530, 20, 12, c.dim)
     } else if HuntsAnimals() {
         art.Box(206, 92, 558, 178, 10, c.card), art.Box(206, 282, 220, 92, 10, c.card)
         if pickMystery.Value {
@@ -900,8 +923,7 @@ DrawBackdrop() {
         }
     }
     art.Box(206, 386, 558, 74, 10, c.card)
-    if bannerTop
-        art.top := 0, art.Box(-2, -2, MenuW + 4, bannerTop + 2, 0.1, c.alert)
+    art.top := 0, art.Box(-2, -2, MenuW + 4, bannerTop + 2, 0.1, c.alert)
     art.Finish()
 
     Steps(lines) {
@@ -941,7 +963,7 @@ ShowPage(name) {
 ; Shows what belongs to this page. The hunting settings are only there when hunting is picked
 ShowHuntParts() {
     hunting := page = "macro" and HuntsAnimals()
-    shows(part) => part.page = "all" or (part.page = "update" and bannerTop) or part.page = page or (hunting and (part.page = "hunt" or part.page = (pickIndex.Value ? "index" : pickMystery.Value ? "mystery" : pickLeader.Value ? "leader" : "rarity") or (pickMystery.Value and part.page = (styleFill.val ? "fill" : "farm"))))
+    shows(part) => part.page = "all" or part.page = "huss banner" or (part.page = "update" and bannerTop > BannerH) or part.page = page or (hunting and (part.page = "hunt" or part.page = (pickIndex.Value ? "index" : pickMystery.Value ? "mystery" : pickLeader.Value ? "leader" : "rarity") or (pickMystery.Value and part.page = (styleFill.val ? "fill" : "farm"))))
     DrawBackdrop()
     for part in parts
         if !shows(part)
@@ -1168,23 +1190,32 @@ ReadRelease(text) {
 
 ; Puts the banner at the top and moves the rest of the menu down
 ShowBanner() {
-    global bannerTop, updateReady := true
+    global updateReady := true
     ; not while a macro runs or while the menu is minimized, as that would bring it back
     if state != "idle" or WinGetMinMax(ui) = -1 {
         SetTimer ShowBanner, -2000
         return
     }
     bannerText.label := "v" Version "  to  v" updateNew.version
-    if bannerTop
+    if bannerTop > BannerH
         return bannerText.Draw()
-    bannerTop := BannerH
-    for part in parts
-        if part.page != "update"
+    AddBanner("huss banner", "update")
+    ui.Show("NA w" MenuW " h" MenuH + bannerTop)
+    ShowHuntParts()
+}
+
+; Makes room for one more banner: everything but these banners goes down
+AddBanner(banners*) {
+    global bannerTop += BannerH
+    for part in parts {
+        stays := false
+        for name in banners
+            stays := stays or part.page = name
+        if !stays
             part.ctrl.GetPos( , &y), part.ctrl.Move( , y + BannerH)
+    }
     for edit in edits
         edit.GetPos( , &y), edit.Move( , y + BannerH)
-    ui.Show("NA w" MenuW " h" MenuH + BannerH)
-    ShowHuntParts()
 }
 
 DownloadUpdate() {
